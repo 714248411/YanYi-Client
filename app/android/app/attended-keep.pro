@@ -1,0 +1,1 @@
+-keep class org.localsend.localsend_app.AttendedInput { *; }
