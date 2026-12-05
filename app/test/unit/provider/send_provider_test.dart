@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:localsend_app/provider/network/offline_outbox.dart';
 
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
@@ -25,6 +28,8 @@ import '../../mocks.mocks.dart';
 class _SyncState extends Fake implements SyncState {}
 
 class _Settings extends Fake implements SettingsState {
+  @override
+  SendMode get sendMode => SendMode.multiple;
   @override
   bool get createChecksums => false;
 }
@@ -86,6 +91,50 @@ class _HttpClientCollection extends Fake implements HttpClientCollection {
 void main() {
   setUpAll(() {
     RustLib.initMock(api: _RustLibApi());
+  });
+
+  test('restored offline message sends on discovery and remembers receiver acknowledgement', () async {
+    final root = await Directory.systemTemp.createTemp('offline-outbox-test');
+    addTearDown(() => root.delete(recursive: true));
+    final client = _HttpClient();
+    final ref = RefenaContainer(overrides: [
+      settingsProvider.overrideWithNotifier((ref) => _TestSettingsService(MockPersistenceService())),
+      httpProvider.overrideWithBuilder((_) => _HttpClientCollection(client)),
+      deviceFullInfoProvider.overrideWithBuilder((_) => _createDevice(fingerprint: 'self')),
+      parentIsolateProvider.overrideWithReducer(
+        notifier: (_) => IsolateController(initialState: ParentIsolateState.initial(_SyncState())),
+        reducer: {IsolateDiscoveryReportOutboundAction: null},
+      ),
+    ]);
+    addTearDown(ref.disposeContainer);
+    final original = OfflineOutbox()..ref = ref;
+    await original.restore(root);
+    await original.enqueue([const CrossFile(name: 'message.txt', fileType: FileType.text, size: 2,
+      path: null, bytes: [104,105], asset: null, thumbnail: null, lastModified: null, lastAccessed: null)]);
+    original.timer?.cancel();
+    final restored = OfflineOutbox()..ref = ref;
+    await restored.restore(root);
+    addTearDown(() => restored.timer?.cancel());
+    expect(restored.jobs.single.files.single.name, 'message.txt');
+    expect(client.prepareUploadCalled.isCompleted, false);
+    final phone = _createDevice(fingerprint: 'phone');
+    restored.online(phone);
+    restored.online(phone);
+    await client.prepareUploadCalled.future.timeout(const Duration(seconds: 2));
+    expect(client.payload!.files.values.single.preview, 'hi');
+    final finished = Completer<void>();
+    restored.addListener(() {
+      if (!finished.isCompleted && restored.jobs.single.active.isEmpty) finished.complete();
+    });
+    client.prepareUploadResponse.complete(const PrepareUploadResult(statusCode: 204));
+    await finished.future.timeout(const Duration(seconds: 2));
+    final reopened = OfflineOutbox()..ref = ref;
+    await reopened.restore(root);
+    expect(reopened.jobs.single.delivered, {'phone'});
+    reopened.online(phone);
+    expect(reopened.jobs.single.active, isEmpty);
+    await reopened.stop(reopened.jobs.single);
+    expect(root.listSync(), isEmpty);
   });
 
   test('Should cancel the remote session when the prepare-upload response arrives after a local cancel', () async {

@@ -26,7 +26,11 @@ public final class FastTransferApplication extends Application implements Applic
             view.getSettings().setAllowFileAccess(false);
             view.getSettings().setAllowContentAccess(false);
             view.setWebViewClient(new android.webkit.WebViewClient(){
-                @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v,android.webkit.WebResourceRequest r){return true;}
+                @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v,android.webkit.WebResourceRequest r){
+                    return r.isForMainFrame() || !android.net.Uri.parse(url).buildUpon()
+                        .path(android.net.Uri.parse(url).getPath().replace("index.html","gamepad.html"))
+                        .build().equals(r.getUrl());
+                }
             });
             view.setWebChromeClient(new android.webkit.WebChromeClient());
             android.widget.LinearLayout page = new android.widget.LinearLayout(this);
@@ -81,6 +85,57 @@ public final class FastTransferApplication extends Application implements Applic
 
     private WifiManager.MulticastLock multicast;
     private int visible;
+    private static volatile long listenUntil;
+    private static LanListener listener;
+    private static final long IDLE_LIMIT = 15 * 60_000L;
+
+    public static boolean lanWindowOpen() {
+        return listenUntil == Long.MAX_VALUE || android.os.SystemClock.elapsedRealtime() < listenUntil;
+    }
+
+    public static final class LanListener extends android.app.Service {
+        private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        private WifiManager.MulticastLock lock;
+        private final Runnable check = new Runnable() {
+            @Override public void run() {
+                long remaining = listenUntil - android.os.SystemClock.elapsedRealtime();
+                if (remaining <= 0 || listenUntil == Long.MAX_VALUE) {
+                    stopSelf();
+                } else {
+                    handler.postDelayed(this, Math.min(30_000L, remaining));
+                }
+            }
+        };
+        @Override public int onStartCommand(android.content.Intent intent, int flags, int id) {
+            android.app.Notification.Builder notice;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+                manager.createNotificationChannel(new android.app.NotificationChannel("lan_wait", "后台接收", android.app.NotificationManager.IMPORTANCE_LOW));
+                notice = new android.app.Notification.Builder(this, "lan_wait");
+            } else {
+                notice = new android.app.Notification.Builder(this).setPriority(android.app.Notification.PRIORITY_LOW);
+            }
+            startForeground(31762, notice.setSmallIcon(getApplicationInfo().icon).setContentTitle("言易正在等待局域网设备")
+                .setContentText("后台等待最多 15 分钟").setOngoing(true).build());
+            listener = this;
+            WifiManager wifi = (WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifi != null && lock == null) {
+                lock = wifi.createMulticastLock("yanyi-background-discovery");
+                lock.acquire();
+            }
+            handler.removeCallbacks(check);
+            check.run();
+            return START_NOT_STICKY;
+        }
+        @Override public android.os.IBinder onBind(android.content.Intent intent) { return null; }
+        @Override public void onDestroy() {
+            listener = null;
+            handler.removeCallbacks(check);
+            if (lock != null && lock.isHeld()) lock.release();
+            stopForeground(true);
+            super.onDestroy();
+        }
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -109,6 +164,8 @@ public final class FastTransferApplication extends Application implements Applic
 
     @Override public void onActivityCreated(Activity activity, Bundle state) {}
     @Override public void onActivityResumed(Activity activity) {
+        listenUntil = Long.MAX_VALUE;
+        if (listener != null) listener.stopSelf();
         if (activity.getClass().getName().equals("org.localsend.localsend_app.MainActivity")) {
             mainActivity = new java.lang.ref.WeakReference<>(activity);
         }
@@ -121,7 +178,17 @@ public final class FastTransferApplication extends Application implements Applic
             }
         }
     }
-    @Override public void onActivityPaused(Activity activity) {}
+    @Override public void onActivityPaused(Activity activity) {
+        if (activity.isFinishing() || activity.isChangingConfigurations()) return;
+        listenUntil = android.os.SystemClock.elapsedRealtime() + IDLE_LIMIT;
+        android.content.Intent intent = new android.content.Intent(this, LanListener.class);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+            else startService(intent);
+        } catch (IllegalStateException | SecurityException e) {
+            android.util.Log.w("YanYi", "系统未允许启动后台接收", e);
+        }
+    }
     @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
     @Override public void onActivityDestroyed(Activity activity) {}
 }

@@ -9,7 +9,6 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/tabs/receive_tab.dart';
 import 'package:localsend_app/pages/tabs/send_tab.dart';
-import 'package:localsend_app/pages/tabs/localsend_send_tab.dart';
 import 'package:localsend_app/assist/assist_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -23,7 +22,7 @@ enum HomeTab {
   receive(Icons.wifi),
   send(Icons.send),
   settings(Icons.settings),
-  localSend(Icons.swap_horiz),
+  receiveFiles(Icons.file_download_outlined),
   assist(Icons.screen_share_outlined)
   ;
 
@@ -34,11 +33,10 @@ enum HomeTab {
   String get label {
     switch (this) {
       case HomeTab.receive:
-        return t.receiveTab.title;
+      case HomeTab.receiveFiles:
+        return '接受文件';
       case HomeTab.send:
         return '对话';
-      case HomeTab.localSend:
-        return '离线发送';
       case HomeTab.assist:
         return '远程协助';
       case HomeTab.settings:
@@ -64,20 +62,12 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin, Refena {
-  late final TabController _transferTabs;
-
-  @override
-  void dispose() {
-    _transferTabs.dispose();
-    super.dispose();
-  }
+class _HomePageState extends State<HomePage> with Refena {
   bool _dragAndDropIndicator = false;
 
   @override
   void initState() {
     super.initState();
-    _transferTabs = TabController(length: 2, vsync: this);
 
     ensureRef((ref) async {
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(widget.initialTab));
@@ -129,19 +119,15 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 ),
               );
         }
-        if (vm.currentTab == HomeTab.localSend) {
-          _transferTabs.animateTo(0);
-        } else {
-          vm.changeTab(HomeTab.send);
-        }
+        vm.changeTab(HomeTab.send);
       },
       child: ResponsiveBuilder(
         builder: (sizingInformation) {
           final phone = Platform.isAndroid;
           final compact = phone || sizingInformation.isMobile;
           final tabs = phone
-              ? [HomeTab.send, HomeTab.receive, HomeTab.settings, HomeTab.localSend, HomeTab.assist]
-              : [HomeTab.settings, HomeTab.send, HomeTab.receive, HomeTab.assist, HomeTab.localSend];
+              ? [HomeTab.send, HomeTab.receive, HomeTab.settings, HomeTab.receiveFiles, HomeTab.assist]
+              : [HomeTab.settings, HomeTab.send, HomeTab.receive, HomeTab.assist];
           return Scaffold(
             body: Row(
               children: [
@@ -154,7 +140,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                         child: Column(
                           children: [
                             const SizedBox(height: 12),
-                            for (final tab in [HomeTab.send, HomeTab.receive, HomeTab.assist, HomeTab.localSend, HomeTab.settings]) ...[
+                            for (final tab in [HomeTab.send, HomeTab.receive, HomeTab.assist, HomeTab.settings]) ...[
                               if (tab == HomeTab.settings) ...[
                                 if (Platform.isWindows)
                                   Expanded(
@@ -203,20 +189,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                             if (phone) const SendTab(phoneList: PhoneList.contacts) else const ReceiveTab(),
                             if (phone) const SendTab(phoneList: PhoneList.chats) else const SendTab(),
                             const SettingsTab(),
-                            Column(
-                              children: [
-                                TabBar(
-                                  controller: _transferTabs,
-                                  tabs: [Tab(text: t.sendTab.title), Tab(text: t.receiveTab.title)],
-                                ),
-                                Expanded(
-                                  child: TabBarView(
-                                    controller: _transferTabs,
-                                    children: const [LocalSendSendTab(), ReceiveTab()],
-                                  ),
-                                ),
-                              ],
-                            ),
+                            if (phone) const ReceiveTab() else const SizedBox.shrink(),
                             if (vm.currentTab == HomeTab.assist) const AssistPage() else const SizedBox.shrink(),
                           ],
                         ),

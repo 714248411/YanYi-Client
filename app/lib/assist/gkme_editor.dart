@@ -10,13 +10,22 @@ class GkmeEditor {
   WebSocket? _input;
   Process? _window;
   bool _closed = false;
+  bool _nativeInput = false;
+
+  void enableNativeInput() {
+    _nativeInput = true;
+    _input?.add('windows-input');
+  }
+
   Future<void> open(
     void Function(String) send,
     Uint8List? Function() frame,
     bool nativeInput, {
     required bool live,
+    Map<String, Object>? presentation,
     String? windowsExecutable,
   }) async {
+    _nativeInput = nativeInput;
     final random = Random.secure();
     final token = base64UrlEncode(List.generate(24, (_) => random.nextInt(256)));
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 39276);
@@ -39,7 +48,14 @@ class GkmeEditor {
             parts.first != token) {
           res.statusCode = 404;
         } else {
-          final path = parts.skip(1).join('/');
+          final requested = parts.skip(1).join('/');
+          final path = presentation == null
+              ? requested
+              : switch (requested) {
+                  'index.html' => 'assist-view.html',
+                  'gamepad.html' => 'index.html',
+                  _ => requested,
+                };
           if (path == 'input' && request.headers.value('origin') == origin && WebSocketTransformer.isUpgradeRequest(request)) {
             final ws = await WebSocketTransformer.upgrade(request);
             if (_closed) {
@@ -49,11 +65,15 @@ class GkmeEditor {
             _input?.close();
             _input = ws;
             ws.add(live ? 'assist-live' : 'assist-edit');
-            if (nativeInput) ws.add('windows-input');
+            if (_nativeInput) ws.add('windows-input');
             ws.listen(
               (msg) {
                 if (_closed || !identical(ws, _input) || msg is! String || msg.length > 48) return;
-                if (nativeInput && validNativeInput(msg)) {
+                if (_nativeInput && validNativeInput(msg)) {
+                  send(msg);
+                  return;
+                }
+                if (live && presentation?['screen'] == true && RegExp(r'^gesture(?: (?:10000|[0-9]{1,4})){4}$').hasMatch(msg)) {
                   send(msg);
                   return;
                 }
@@ -62,15 +82,18 @@ class GkmeEditor {
               },
               onError: (Object _) {},
               onDone: () {
-                if (nativeInput && identical(ws, _input)) send('release-input');
+                if (_nativeInput && identical(ws, _input)) send('release-input');
               },
             );
             return;
           }
           res.headers.set('Cache-Control', 'no-store');
           res.headers.set('Referrer-Policy', 'no-referrer');
-          res.headers.set('X-Frame-Options', 'DENY');
-          if (path == 'frame') {
+          res.headers.set('X-Frame-Options', requested == 'gamepad.html' && presentation != null ? 'SAMEORIGIN' : 'DENY');
+          if (path == 'view-options' && presentation != null) {
+            res.headers.contentType = ContentType.json;
+            res.write(jsonEncode(presentation));
+          } else if (path == 'frame') {
             final data = frame();
             if (data == null) {
               res.statusCode = 404;

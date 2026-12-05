@@ -1,11 +1,7 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/provider/network/offline_outbox.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
-import 'package:localsend_app/provider/network/send_provider.dart';
-import 'package:localsend_isolates/model/device.dart';
-import 'package:localsend_isolates/model/session_status.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 class OfflineSendDialog extends StatefulWidget {
@@ -16,98 +12,62 @@ class OfflineSendDialog extends StatefulWidget {
 }
 
 class _OfflineSendDialogState extends State<OfflineSendDialog> {
-  final completed = <String>{};
-  final declined = <String>{};
-  final active = <String, String>{};
-  final retryAfter = <String, DateTime>{};
-  late final Timer timer;
-  late Ref container;
-  bool stopping = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    container = context.ref;
-  }
+  bool busy = true;
+  String error = '';
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) discover();
-    });
-    timer = Timer.periodic(const Duration(seconds: 6), (_) => discover());
-  }
-
-  void discover() {
-    if (stopping) return;
-    final ref = context.ref;
-    ref.redux(nearbyDevicesProvider).dispatch(StartMulticastScan());
-    for (final device in ref.read(nearbyDevicesProvider).devices.values.toList()) {
-      final key = device.fingerprint;
-      if (key.isEmpty || device.ip == null || completed.contains(key) || declined.contains(key) || active.containsKey(key)) continue;
-      if (retryAfter[key]?.isAfter(DateTime.now()) == true) continue;
-      final session = 'offline-broadcast-${DateTime.now().microsecondsSinceEpoch}-$key';
-      active[key] = session;
-      unawaited(deliver(ref, device, session));
-    }
-    setState(() {});
-  }
-
-  Future<void> deliver(Ref ref, Device device, String session) async {
-    final sender = ref.notifier(sendProvider);
-    final key = device.fingerprint;
-    try {
-      await sender.startSession(
-        target: device,
-        files: widget.files,
-        background: true,
-        queueSessionId: session,
-        onDelivered: () => completed.add(key),
-      );
-      final status = ref.read(sendProvider)[session]?.status;
-      if (status == SessionStatus.declined || status == SessionStatus.canceledByReceiver || status == SessionStatus.tooManyAttempts) {
-        declined.add(key);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final ref = context.ref;
+      try {
+        await offlineOutbox.start(ref);
+        if (widget.files.isNotEmpty) await offlineOutbox.enqueue(widget.files);
+        for (final device in ref.read(nearbyDevicesProvider).devices.values) {
+          offlineOutbox.online(device);
+        }
+        ref.redux(nearbyDevicesProvider).dispatch(StartMulticastScan());
+      } catch (e) {
+        error = '无法保存待发任务：$e';
       }
-    } catch (e) {
-      debugPrint('Offline broadcast transfer failed: $e');
-    } finally {
-      if (ref.read(sendProvider).containsKey(session)) sender.closeSession(session);
-      active.remove(key);
-      retryAfter[key] = DateTime.now().add(const Duration(seconds: 30));
-      if (mounted && !stopping) setState(() {});
-    }
+      if (mounted) setState(() => busy = false);
+    });
   }
 
   @override
-  void dispose() {
-    stop();
-    super.dispose();
-  }
-
-  void stop() {
-    if (stopping) return;
-    stopping = true;
-    timer.cancel();
-    for (final session in active.values.toList()) {
-      container.notifier(sendProvider).cancelSession(session);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('离线发送'),
-    content: Text(
-      '保持此窗口打开，新上线的设备也会收到接收邀请。\n\n本次发送 ${widget.files.length} 项 · 已送达 ${completed.length} 台\n正在联系 ${active.length} 台 · 已拒绝或受限 ${declined.length} 台',
-    ),
-    actions: [
-      TextButton(
-        onPressed: () {
-          stop();
-          Navigator.pop(context);
-        },
-        child: const Text('停止发送'),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: offlineOutbox,
+    builder: (context, _) => AlertDialog(
+      title: const Text('离线发送'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (busy) const LinearProgressIndicator(),
+          if (error.isNotEmpty) Text(error),
+          if (!busy && offlineOutbox.jobs.isEmpty && error.isEmpty) const Text('没有待发任务'),
+          if (offlineOutbox.jobs.isNotEmpty) const Text('局域网设备上线后会收到接收邀请。可关闭此窗口，重启言易后也会继续投递。'),
+          for (final job in offlineOutbox.jobs)
+            ListTile(
+              title: Text(job.files.first.name + (job.files.length > 1 ? ' 等 ${job.files.length} 项' : '')),
+              subtitle: Text('已送达 ${job.delivered.length} 台 · 投递中 ${job.active.length} 台 · 已拒绝 ${job.declined.length} 台'),
+              trailing: IconButton(
+                tooltip: '停止这项投递',
+                icon: const Icon(Icons.stop_circle_outlined),
+                onPressed: () async {
+                  try {
+                    await offlineOutbox.stop(job);
+                  } catch (e) {
+                    if (mounted) setState(() => error = '停止投递失败：$e');
+                  }
+                },
+              ),
+            ),
+        ],
       ),
-    ],
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭窗口'))],
+    ),
   );
 }

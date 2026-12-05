@@ -17,6 +17,28 @@ class _Peer extends Fake implements WebSocket {
 }
 
 void main() {
+  testWidgets('the final display choice starts assistance immediately, in either order', (tester) async {
+    for (final rotateFirst in [false, true]) {
+      await tester.pumpWidget(MaterialApp(home: AssistPage(key: UniqueKey())));
+      final dynamic state = tester.state(find.byType(AssistPage));
+      state.peer = _Peer();
+      state.controlling = state.accepted = state.choosing = true;
+      state.refresh();
+      await tester.pump();
+      expect(find.text('局域网直连'), findsOneWidget);
+      await tester.tap(find.text(rotateFirst ? '不旋转' : '分屏'));
+      await tester.pump();
+      expect(state.choosing, true);
+      await tester.runAsync(() async {
+        await tester.tap(find.text(rotateFirst ? '不分屏' : '旋转 90°'));
+      });
+      await tester.pump();
+      expect(find.text('协助设置'), findsNothing);
+      expect(state.editor, isNotNull);
+      expect(state.split, !rotateFirst);
+      expect(state.quarterTurns, rotateFirst ? 0 : 1);
+    }
+  });
   testWidgets('group toolbar selects mode and consent stays bound to the request sender', (tester) async {
     final pin = 'ab' * 32;
     final key = 'native:${pin.toUpperCase()}';

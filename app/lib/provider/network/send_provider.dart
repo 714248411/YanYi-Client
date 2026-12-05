@@ -413,8 +413,9 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
 
     if (fileMap.isEmpty) {
       final message = extractMessagePreview(requestState.files.values.map((f) => f.file));
-      if (queueSessionId == null && message != null && response.statusCode == 204) {
-        await recordSent(target, message, null, requestState.files.keys.single);
+      if (message != null && response.statusCode == 204) {
+        if (queueSessionId == null) await recordSent(target, message, null, requestState.files.keys.single);
+        onDelivered?.call();
       }
       // receiver has nothing selected
       state = state.updateSession(

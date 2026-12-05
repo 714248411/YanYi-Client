@@ -253,6 +253,7 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
   }
 
   if (appStart && defaultTargetPlatform == TargetPlatform.android) {
+    _startBackgroundDiscovery(ref);
     unawaited(_scanAndroidContacts(ref));
   }
   if (appStart) {
@@ -402,6 +403,34 @@ class _HandleAppStartArgumentsAction extends AsyncGlobalAction {
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.send));
     }
   }
+}
+
+AppLifecycleListener? _backgroundListener;
+
+void _startBackgroundDiscovery(Ref ref) {
+  if (_backgroundListener != null) return;
+  Timer? pulse;
+  final elapsed = Stopwatch();
+  void changed(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.detached) {
+      pulse?.cancel();
+      pulse = null;
+      elapsed.stop();
+      elapsed.reset();
+    } else if (state == AppLifecycleState.paused && !elapsed.isRunning) {
+      elapsed.start();
+      pulse = Timer.periodic(const Duration(seconds: 30), (tick) {
+        if (elapsed.elapsed >= const Duration(minutes: 15)) {
+          tick.cancel();
+          return;
+        }
+        ref.redux(nearbyDevicesProvider).dispatch(StartMulticastScan());
+      });
+    }
+  }
+  _backgroundListener = AppLifecycleListener(onStateChange: changed);
+  final current = WidgetsBinding.instance.lifecycleState;
+  if (current != null) changed(current);
 }
 
 Future<void> _scanAndroidContacts(Ref ref) async {

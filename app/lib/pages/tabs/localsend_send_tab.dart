@@ -168,7 +168,6 @@ class LocalSendSendTab extends StatelessWidget {
                 ),
               ),
             ],
-            if (vm.selectedFiles.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding),
                 child: FilledButton.icon(
@@ -177,7 +176,7 @@ class LocalSendSendTab extends StatelessWidget {
                     builder: (_) => OfflineSendDialog(files: List.unmodifiable(vm.selectedFiles)),
                   ),
                   icon: const Icon(Icons.wifi),
-                  label: const Text('持续发送给局域网内上线的设备'),
+                  label: Text(vm.selectedFiles.isEmpty ? '查看离线发送任务' : '加入离线发送 · 局域网设备上线即投递'),
                 ),
               ),
             Row(

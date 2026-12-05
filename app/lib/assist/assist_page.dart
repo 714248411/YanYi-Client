@@ -36,6 +36,21 @@ class _AssistState extends State<AssistPage> {
   Offset? start;
   int epoch = 0;
   int quarterTurns = 0;
+  bool choosing = false, split = false;
+  bool? splitChoice, rotateChoice;
+
+  void applyChoices() {
+    if (splitChoice == null || rotateChoice == null) {
+      refresh();
+      return;
+    }
+    split = splitChoice!;
+    quarterTurns = rotateChoice! ? 1 : 0;
+    choosing = false;
+    refresh();
+    openEditor();
+  }
+
   GkmeEditor? editor;
   bool nativeInput = false;
   Future<void> openEditor() async {
@@ -51,6 +66,7 @@ class _AssistState extends State<AssistPage> {
         () => accepted && controlling && screen ? image : null,
         nativeInput,
         live: accepted && controlling,
+        presentation: accepted && controlling ? {'split': split, 'screen': screen, 'turns': quarterTurns} : null,
       );
     } catch (_) {
       next.close();
@@ -98,6 +114,9 @@ class _AssistState extends State<AssistPage> {
     image = null;
     start = null;
     quarterTurns = 0;
+    choosing = false;
+    split = false;
+    splitChoice = rotateChoice = null;
     nativeInput = false;
     accepted = false;
     controlling = false;
@@ -352,15 +371,18 @@ class _AssistState extends State<AssistPage> {
         if (!accepted && (msg == 'screen' || msg == 'blind')) {
           screen = msg == 'screen';
           accepted = true;
+          choosing = screen;
           status = screen ? '看屏并操作' : '仅操作 · 不接收屏幕画面';
           refresh();
           ws.add('poll');
           ws.add('input-caps');
+          if (!screen) openEditor();
           return;
         }
         if (!accepted) return;
         if (msg == 'windows-input') {
           nativeInput = true;
+          editor?.enableNativeInput();
           return;
         }
         if (screen && msg is List<int> && msg.length <= 3000000) {
@@ -407,14 +429,64 @@ class _AssistState extends State<AssistPage> {
     },
   );
 
+  Widget optionRow(String title, String yes, String no, bool? value, ValueChanged<bool> select) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Row(
+      children: [
+        Text(title),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 6,
+            children: [
+              ChoiceChip(label: Text(yes), selected: value == true, onSelected: (_) => select(true)),
+              ChoiceChip(label: Text(no), selected: value == false, onSelected: (_) => select(false)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final active = server != null || peer != null || working;
+    if (choosing) {
+      return Scaffold(
+        body: Stack(
+          children: [
+            const ModalBarrier(dismissible: false, color: Colors.black54),
+            AlertDialog(
+              title: const Text('协助设置'),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ListTile(title: Text('连接方式'), trailing: Text('局域网直连')),
+                  optionRow('显示方式', '分屏', '不分屏', splitChoice, (v) {
+                    splitChoice = v;
+                    applyChoices();
+                  }),
+                  optionRow('画面方向', '旋转 90°', '不旋转', rotateChoice, (v) {
+                    rotateChoice = v;
+                    applyChoices();
+                  }),
+                ],
+              ),
+              actions: [
+                TextButton(onPressed: () => end(), child: const Text('取消')),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('远程协助'),
         actions: [
-          if (controlling || !active) TextButton(onPressed: openEditor, child: const Text('GKME 编辑器')),
+          if ((controlling && accepted) || !active) TextButton(onPressed: openEditor, child: const Text('GKME 编辑器')),
           if (controlling && accepted && screen)
             IconButton(
               tooltip: '画面顺时针旋转 90°',
