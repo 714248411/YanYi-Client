@@ -117,6 +117,14 @@ export class Connection extends EventTarget {
     };
 
     ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string' && ev.data.startsWith('assist-ended ')) {
+        this.connected = false;
+        const banner = document.createElement('div');
+        banner.textContent = ev.data.slice(13);
+        banner.style.cssText = 'position:fixed;inset:0;z-index:20000;background:#222e;color:white;display:grid;place-items:center;font:20px system-ui';
+        document.body.appendChild(banner);
+        return;
+      }
       if(ev.data==='assist-live' || ev.data==='assist-edit'){
         window.yanyiAssist.setLive(ev.data==='assist-live');
         return;

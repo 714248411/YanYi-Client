@@ -9,7 +9,7 @@ import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/tabs/receive_tab.dart';
 import 'package:localsend_app/pages/tabs/send_tab.dart';
-import 'package:localsend_app/assist/assist_page.dart';
+import 'package:localsend_app/assist/connection_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -190,7 +190,7 @@ class _HomePageState extends State<HomePage> with Refena {
                             if (phone) const SendTab(phoneList: PhoneList.chats) else const SendTab(),
                             const SettingsTab(),
                             if (phone) const ReceiveTab() else const SizedBox.shrink(),
-                            if (vm.currentTab == HomeTab.assist) const AssistPage() else const SizedBox.shrink(),
+                            if (vm.currentTab == HomeTab.assist) const AssistConnectionPage(embedded: true) else const SizedBox.shrink(),
                           ],
                         ),
                         if (_dragAndDropIndicator)

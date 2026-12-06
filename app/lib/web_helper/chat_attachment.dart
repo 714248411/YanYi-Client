@@ -13,7 +13,7 @@ Future<void> deleteAttachmentFile(String path) async {
     final cls = jni.JClass.forName('org/localsend/localsend_app/FastTransferApplication');
     final uri = path.toJString();
     try {
-      final removed = cls.staticMethodId('deleteReceivedDocument', '(Ljava/lang/String;)Z').call(cls, const jni.jbooleanType(), [uri]);
+      final removed = cls.staticMethodId('deleteReceivedDocument', '(Ljava/lang/String;)Z').call(cls, jni.jboolean.type, [uri]);
       if (!removed) throw FileSystemException('文件不存在或缺少删除权限', path);
     } finally {
       uri.release();

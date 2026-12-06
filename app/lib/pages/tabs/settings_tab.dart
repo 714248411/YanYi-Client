@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:localsend_app/assist/role_settings.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android;
 import 'package:localsend_app/web_helper/received_folder.dart';
 import 'package:localsend_app/util/native/directories.dart';
@@ -130,6 +131,7 @@ class SettingsTab extends StatelessWidget {
                   }
                 },
               ),
+            const AssistRoleSettings(),
             _SettingsSection(
               title: t.settingsTab.general.title,
               children: [

@@ -4,7 +4,7 @@ homepage: https://localsend.org/
 publish_to: "none"
 resolution: workspace
 
-version: 1.0.1+664
+version: 1.0.2+672
 
 environment:
   flutter: ^3.41.0
@@ -118,6 +118,16 @@ flutter:
     - assets/gkme/assets/
     - assets/gkme/css/
     - assets/gkme/js/
+    - assets/gkme/novnc/
+    - assets/gkme/novnc/core/
+    - assets/gkme/novnc/core/crypto/
+    - assets/gkme/novnc/core/decoders/
+    - assets/gkme/novnc/core/input/
+    - assets/gkme/novnc/core/util/
+    - assets/gkme/novnc/docs/
+    - assets/gkme/novnc/vendor/pako/
+    - assets/gkme/novnc/vendor/pako/lib/utils/
+    - assets/gkme/novnc/vendor/pako/lib/zlib/
     - assets/img/
     - assets/CHANGELOG.md
 

@@ -1,5 +1,6 @@
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/assist/assist_page.dart';
+import 'package:localsend_app/assist/connection_page.dart';
 import 'package:localsend_app/assist/invitation.dart';
 import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
@@ -399,91 +400,17 @@ class Conversation extends StatefulWidget {
 
 class _ConversationState extends State<Conversation> {
   final input = TextEditingController();
+  final handledInvitations = <String>{};
   static const requestPrefix = '言易远程协助/1 ';
 
   Future<void> requestAssist() async {
-    final group = identical(widget.peer, mailHelper.group);
-    final choices = mailHelper.nativeAddresses.entries
-        .where(
-          (e) =>
-              e.value['https'] == true &&
-              e.value['ip'] != null &&
-              (group ? _nativeOnline.contains(e.key) : identical(mailHelper.peers[e.key], widget.peer)),
-        )
-        .toList();
-    if (choices.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('需要一台开启 HTTPS 的在线言易客户端')));
-      return;
-    }
-    var selected = choices.first.key;
-    final mode = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (ctx, update) => SimpleDialog(
-          title: const Text('请求远程协助'),
-          children: [
-            if (group)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: DropdownButton<String>(
-                  isExpanded: true,
-                  value: selected,
-                  items: [for (final e in choices) DropdownMenuItem(value: e.key, child: Text(mailHelper.peers[e.key]!.name))],
-                  onChanged: (key) {
-                    if (key != null) update(() => selected = key);
-                  },
-                ),
-              ),
-            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, true), child: const Text('看屏并操作')),
-            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, false), child: const Text('仅操作，不传屏')),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || mode == null) return;
-    final target = DeviceMapper.fromJson({...mailHelper.nativeAddresses[selected]!, 'channels': []});
-    final device = target.copyWith(
-      channels: [HttpChannel(host: target.ip!, port: target.port, https: true)],
-    );
-    final sender = context.ref.notifier(sendProvider);
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AssistPage(
-          peerIp: device.ip,
-          peerPort: device.port,
-          shareScreen: mode,
-          sendRequest: (link) async {
-            final bytes = utf8.encode('$requestPrefix${mode ? "screen" : "blind"} $link');
-            final tag = parseAssistInvite(link).pathSegments.last.substring(0, 8);
-            var delivered = false;
-            await sender.startSession(
-              target: device,
-              background: true,
-              files: [
-                CrossFile(
-                  name: '消息-$tag.txt',
-                  fileType: FileType.other,
-                  size: bytes.length,
-                  bytes: bytes,
-                  path: null,
-                  asset: null,
-                  thumbnail: null,
-                  lastModified: null,
-                  lastAccessed: null,
-                ),
-              ],
-              onDelivered: () => delivered = true,
-            );
-            if (!delivered) throw const FormatException('协助请求未送达');
-          },
-        ),
-      ),
-    );
+    final entry = mailHelper.peers.entries.where((e) => identical(e.value, widget.peer)).firstOrNull;
+    await openAssistConnection(context, initialPeerKey: entry?.key);
   }
 
   Widget requestCard(BrowserItem item) {
     final fields = item.name.substring(requestPrefix.length).split(' ');
-    if (fields.length != 2 || !{'screen', 'blind'}.contains(fields.first)) return const Text('无效的协助请求');
+    if (fields.length != 2 || !{'screen', 'blind', 'offer-screen', 'offer-blind'}.contains(fields.first)) return const Text('无效的协助请求');
     String? chatIp;
     try {
       final uri = parseAssistInvite(fields.last);
@@ -496,18 +423,32 @@ class _ConversationState extends State<Conversation> {
     } on FormatException {
       return const Text('无效的协助请求');
     }
-    final screen = fields.first == 'screen';
+    final controlRemote = fields.first.startsWith('offer-');
+    final screen = fields.first.endsWith('screen');
     final expired = DateTime.now().millisecondsSinceEpoch - (item.time ?? 0) >= 120000;
+    final handled = handledInvitations.contains(fields.last);
     return TextButton.icon(
       icon: const Icon(Icons.screen_share_outlined),
-      label: Text(expired ? '协助请求已过期' : (screen ? '同意对方看屏并操作' : '同意对方仅操作')),
-      onPressed: expired
+      label: Text(
+        handled
+            ? '已确认协助'
+            : expired
+            ? '协助请求已过期'
+            : controlRemote
+            ? '同意协助对方'
+            : (screen ? '同意对方看屏并操作' : '同意对方仅操作'),
+      ),
+      onPressed: expired || handled
           ? null
-          : () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => AssistPage(requestInvite: fields.last, shareScreen: screen, peerIp: chatIp),
-              ),
-            ),
+          : () {
+              if (!handledInvitations.add(fields.last)) return;
+              setState(() {});
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AssistPage(requestInvite: fields.last, shareScreen: screen, peerIp: chatIp, controlRemote: controlRemote),
+                ),
+              );
+            },
     );
   }
 

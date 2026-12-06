@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.hardware.HardwareBuffer;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,12 +20,13 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.Button;
 import java.io.ByteArrayOutputStream;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class AttendedInput extends AccessibilityService {
     private static volatile AttendedInput service;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private volatile boolean active, screen, capturing;
-    private volatile String frame = "";
+    private volatile boolean active, screen;
+    private final AtomicReference<String> frame = new AtomicReference<>("");
     private volatile long heartbeat;
     private volatile int generation;
     private volatile boolean pendingCapture;
@@ -39,7 +39,10 @@ public final class AttendedInput extends AccessibilityService {
         return service.active;
     }
     static void legacyStopped(int id) {if(service!=null && service.generation==id)service.end();}
-    static void legacyFrame(int id,String data) {if(service!=null && service.active && service.generation==id)service.frame=data;}
+    static void legacyFrame(int id,String data) {
+        AttendedInput s=service;
+        if(s!=null) synchronized(s) {if(s.active && s.generation==id)s.frame.set(data);}
+    }
     private Button stop;
     private final Runnable watchdog = new Runnable() {
         public void run() {
@@ -65,9 +68,10 @@ public final class AttendedInput extends AccessibilityService {
         if (!s.active || s.locked()) return "ended";
         s.heartbeat=SystemClock.elapsedRealtime();
         if (value.equals("ping")) return "ok";
+        if (value.startsWith("preview ")) return LegacyProjection.configurePreview(value) ? "ok" : "invalid";
         if (value.equals("frame") && s.screen) {
-            String result=s.frame;s.frame="";
-            s.ui.post(()->{if(s.active && s.screen && !s.capturing && Build.VERSION.SDK_INT>=30)s.capture();});
+            String result=s.frame.getAndSet("");
+            LegacyProjection.requestFrame();
             return result;
         }
         if(value.startsWith("gesture ")) {
@@ -83,7 +87,7 @@ public final class AttendedInput extends AccessibilityService {
     private void begin(boolean withScreen) {
         end();
         if(locked())return;
-        if(withScreen && Build.VERSION.SDK_INT<30) {
+        if(withScreen) {
             pendingCapture=true;
             try {startActivity(new Intent(this,LegacyProjection.Consent.class)
                 .putExtra("session",generation).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}
@@ -104,9 +108,9 @@ public final class AttendedInput extends AccessibilityService {
         lp.gravity=Gravity.TOP|Gravity.END;
         try {wm.addView(stop,lp);active=true;ui.post(watchdog);} catch(RuntimeException ex){end();}
     }
-    private void end() {
-        active=false;screen=false;generation++;pendingCapture=false;capturing=false;frame="";
-        if(Build.VERSION.SDK_INT<30)stopService(new Intent(this,LegacyProjection.class));
+    private synchronized void end() {
+        active=false;screen=false;generation++;pendingCapture=false;frame.set("");
+        stopService(new Intent(this,LegacyProjection.class));
         ui.removeCallbacks(watchdog);
         if(stop!=null){try{((WindowManager)getSystemService(WINDOW_SERVICE)).removeView(stop);}catch(RuntimeException ignored){}stop=null;}
     }
@@ -120,26 +124,5 @@ public final class AttendedInput extends AccessibilityService {
         boolean tap=v[0]==v[2] && v[1]==v[3];
         if(!tap)path.lineTo(xx,yy);
         dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,tap?65:240)).build(),null,null);
-    }
-    @android.annotation.TargetApi(30)
-    private void capture() {
-        capturing=true;final int session=generation;
-        takeScreenshot(android.view.Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback(){
-            public void onFailure(int error){if(session==generation)capturing=false;}
-            public void onSuccess(ScreenshotResult shot){
-                try(HardwareBuffer h=shot.getHardwareBuffer()) {
-                    if(!active || !screen || generation!=session)return;
-                    Bitmap hw=Bitmap.wrapHardwareBuffer(h,shot.getColorSpace());
-                    if(hw==null)return;
-                    Bitmap raw=hw.copy(Bitmap.Config.ARGB_8888,false);hw.recycle();
-                    if(raw==null)return;
-                    double k=Math.min(1,960.0/Math.max(raw.getWidth(),raw.getHeight()));
-                    Bitmap small=Bitmap.createScaledBitmap(raw,Math.max(1,(int)(raw.getWidth()*k)),Math.max(1,(int)(raw.getHeight()*k)),true);
-                    ByteArrayOutputStream out=new ByteArrayOutputStream();small.compress(Bitmap.CompressFormat.JPEG,65,out);
-                    small.recycle();if(small!=raw)raw.recycle();
-                    frame=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
-                } finally {if(session==generation)capturing=false;}
-            }
-        });
     }
 }

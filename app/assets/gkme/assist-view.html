@@ -1,76 +1,41 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>言易远程协助</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#171918;color:white;font:16px system-ui;height:100vh;display:flex;flex-direction:column}
-nav{display:flex;gap:8px;justify-content:center;padding:4px}button{padding:7px 14px}
-main{flex:1;min-height:0;display:flex}section,iframe{position:relative;border:0;flex:1;min-width:0;min-height:0}
-canvas{display:block;width:100%;height:100%;touch-action:none}section span{position:absolute;inset:48% 0 auto;text-align:center;pointer-events:none}
-[hidden]{display:none!important}@media(orientation:portrait){main{flex-direction:column}}
+*{box-sizing:border-box}body{margin:0;background:#191919;color:#eee;font:14px system-ui;height:100dvh;overflow:hidden}
+button,select{font:inherit;padding:9px 12px;color:#eee;background:#363636;border:1px solid #555;border-radius:6px;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}button:focus-visible,select:focus-visible{outline:2px solid #4da2d4}
+main{display:flex;height:100%;min-height:0}#viewport{position:relative;flex:1;min-width:0;overflow:hidden;background:#111}
+#remote{position:absolute;left:50%;top:50%;transform-origin:center}
+#message{position:absolute;inset:45% 12px auto;text-align:center;pointer-events:none;color:#ccc}
+aside{width:260px;flex-shrink:0;display:flex;flex-direction:column;background:#282828;border-left:1px solid #444;padding:14px;gap:12px}
+aside.editing{width:clamp(420px,48vw,760px)}body.pad-only aside{width:100%;flex:1}
+header{display:flex;justify-content:space-between;align-items:center;font-size:17px;font-weight:600}h2{font-size:14px;margin:5px 0 0;color:#ccc}
+.row{display:flex;gap:8px;align-items:center}.row>*{min-width:0}.row button,.row select{flex:1}.choices{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label{display:flex;align-items:center;gap:8px}input[type=checkbox]{width:17px;height:17px;accent-color:#238cc3}small{color:#aaa;line-height:1.5}
+iframe{border:1px solid #494949;background:#202020;min-height:220px;flex:1;width:100%;border-radius:6px}
+#settings-open{position:absolute;right:10px;bottom:max(10px,env(safe-area-inset-bottom));z-index:4;background:#282828bd}
+[hidden]{display:none!important}#pad[hidden]{display:block!important;position:fixed;left:-10000px;top:0;width:960px;height:540px;visibility:hidden;pointer-events:none}#settings-close{display:none}output{font-size:12px;color:#aaa;font-variant-numeric:tabular-nums}
+@media(max-width:650px){aside,aside.editing{position:absolute;right:0;top:0;bottom:0;width:min(94vw,480px);z-index:6;box-shadow:-12px 0 35px #0008;padding:12px;padding-top:max(12px,env(safe-area-inset-top))}#settings-close{display:block}aside.mobile-closed{visibility:hidden;transform:translateX(100%);pointer-events:none}body.pad-only #viewport{display:block!important}}
+#fps-dock{position:fixed;inset:0;z-index:5;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#fps-handle{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;min-width:124px;height:34px;padding:5px 12px;border:1px solid #ffffff18;border-radius:0 0 15px 15px;background:rgba(16,20,18,.46);color:#eee;font:12px system-ui;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px #0002}
+#fps-menu{position:absolute;pointer-events:auto;display:flex;gap:4px;padding:6px;background:rgba(25,29,27,.92);border:1px solid #ffffff26;border-radius:12px}
+#fps-menu button{font-size:13px;padding:8px 12px}#fps-menu button[aria-pressed=true]{background:#65766a}
+
 </style>
-<nav hidden><button id="switcher">切换到 GKME 手柄</button></nav>
-<main><section><canvas></canvas><span>等待远端画面</span></section><iframe title="GKME 手柄"></iframe></main>
-<script type="module">
-const opts = await (await fetch('view-options')).json();
-const panel = document.querySelector('section'), pad = document.querySelector('iframe');
-const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
-const nav = document.querySelector('nav'), toggle = document.querySelector('button');
-panel.hidden = !opts.screen;
-pad.hidden = opts.screen && !opts.split;
-pad.src = 'gamepad.html';
-nav.hidden = !opts.screen || opts.split;
-toggle.onclick = () => {
-  panel.hidden = !panel.hidden;
-  pad.hidden = !panel.hidden;
-  toggle.textContent = panel.hidden ? '切换到远端画面' : '切换到 GKME 手柄';
-};
-let frame, area, down;
-function paint() {
-  area = down = null;
-  if (!frame || panel.hidden) return;
-  const w = canvas.width = canvas.clientWidth, h = canvas.height = canvas.clientHeight;
-  const odd = opts.turns % 2;
-  const scale = Math.min(w/(odd ? frame.height : frame.width), h/(odd ? frame.width : frame.height));
-  const width = frame.width*scale, height = frame.height*scale;
-  ctx.save(); ctx.translate(w/2,h/2); ctx.rotate(opts.turns*Math.PI/2);
-  ctx.drawImage(frame,-width/2,-height/2,width,height); ctx.restore();
-  area = {w,h,width,height};
-}
-new ResizeObserver(paint).observe(canvas);
-async function poll() {
-  if (!panel.hidden && !document.hidden) {
-    try {
-      const response = await fetch('frame');
-      if (response.ok) {
-        const img = new Image(), url = URL.createObjectURL(await response.blob());
-        try {
-          img.src = url; await img.decode();
-          const gesture = down; frame = img; paint(); down = gesture;
-          document.querySelector('section span').hidden = true;
-        } finally { URL.revokeObjectURL(url); }
-      }
-    } catch (_) {}
-  }
-  setTimeout(poll, 650);
-}
-if (opts.screen) poll();
-function position(e) {
-  if (!area) return null;
-  const bounds = canvas.getBoundingClientRect();
-  let x = e.clientX-bounds.left-area.w/2, y = e.clientY-bounds.top-area.h/2;
-  for (let i=0;i<opts.turns;i++) [x,y]=[y,-x];
-  x=x/area.width+.5; y=y/area.height+.5;
-  return x>=0 && x<=1 && y>=0 && y<=1 ? [Math.round(x*10000),Math.round(y*10000)] : null;
-}
-canvas.onpointerdown = e => {
-  if (!e.isPrimary) return;
-  down = position(e); if (down) canvas.setPointerCapture(e.pointerId);
-};
-canvas.onpointercancel = () => { down = null; };
-canvas.onpointerup = e => {
-  if (!e.isPrimary) return;
-  const to = position(e), ws = pad.contentWindow.gkme?.conn.ws;
-  if (down && to && ws?.readyState === 1) ws.send('gesture '+down.concat(to).join(' '));
-  down = null;
-};
-</script></html>
+<main>
+  <section id="viewport"><div id="remote"></div><div id="message" role="status">正在连接远端画面…</div></section>
+  <aside id="settings" aria-label="远程协助设置">
+    <header>协助设置<button id="settings-close" aria-label="收起设置">×</button></header>
+    <small id="connection">局域网直连 · 正在连接</small>
+    <h2>画面</h2>
+    <div class="row"><button id="rotate">旋转 90°</button><select aria-label="预览帧率"><option value="30">30 帧</option><option value="60">60 帧</option><option value="0">最高帧率</option></select></div>
+    <label><input id="split" type="checkbox">画面与 GKME 分屏</label>
+    <output>等待首帧</output>
+    <h2>GKME</h2><small>布局、自定义按键与宏沿用 GKME 的操作方式。</small>
+    <div class="choices"><button data-gkme="pad" disabled>手柄</button><button data-gkme="layout" disabled>编辑布局 / 按键</button><button data-gkme="macros" disabled>一键连招 / 宏</button><button data-gkme="settings" disabled>GKME 设置</button></div>
+    <button id="pad-close" hidden>收起 GKME，返回画面</button>
+    <iframe id="pad" title="GKME 布局、自定义按键与宏" hidden></iframe>
+  </aside>
+</main><button id="settings-open" hidden>设置 · GKME</button>
+<script type="module" src="js/remote-view.js"></script></html>

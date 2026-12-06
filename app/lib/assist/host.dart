@@ -1,10 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:jni/jni.dart' as jni;
 
 class AttendedHost {
+  final String? executablePath;
+  AttendedHost({this.executablePath});
   Process? _process;
+  ServerSocket? _listener;
+  Socket? _channel;
   StreamIterator<String>? _lines;
   Future<void> _pending = Future.value();
   bool _closed = false;
@@ -35,15 +40,32 @@ class AttendedHost {
       }
       throw StateError('共享未启动，请解锁设备并确认系统录屏授权。');
     }
-    final executable = File(Platform.resolvedExecutable).parent.uri.resolve('AttendedHost.exe').toFilePath();
-    final process = await Process.start(executable, [mode]);
-    if (_closed) {
-      process.kill();
-      throw StateError('会话已结束');
+    final executable = executablePath ?? File(Platform.resolvedExecutable).parent.uri.resolve('AttendedHost.exe').toFilePath();
+    try {
+      final listener = _listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final token = base64UrlEncode(List.generate(32, (_) => Random.secure().nextInt(256)));
+      final process = _process = await Process.start(executable, [mode, '${listener.port}', token]);
+      if (_closed) {
+        process.kill();
+        throw StateError('会话已结束');
+      }
+      unawaited(process.stdout.drain<void>());
+      unawaited(process.stderr.drain<void>());
+      final channel = _channel = await listener.first.timeout(const Duration(seconds: 30));
+      await listener.close();
+      channel.setOption(SocketOption.tcpNoDelay, true);
+      if (_closed) throw StateError('会话已结束');
+      _lines = StreamIterator(channel.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()));
+      if (!await _lines!.moveNext().timeout(const Duration(seconds: 5)) ||
+          _lines!.current != token ||
+          !await _lines!.moveNext().timeout(const Duration(seconds: 30)) ||
+          _lines!.current != 'ready') {
+        throw StateError('协助服务启动失败，请重试');
+      }
+    } catch (_) {
+      close();
+      rethrow;
     }
-    _process = process;
-    _lines = StreamIterator(process.stdout.transform(utf8.decoder).transform(const LineSplitter()));
-    if (!await _lines!.moveNext().timeout(const Duration(seconds: 8)) || _lines!.current != 'ready') throw StateError('未能启动远程协助');
   }
 
   Future<String> command(String cmd) {
@@ -55,15 +77,20 @@ class AttendedHost {
   Future<String> _command(String cmd) async {
     if (_closed) throw StateError('会话已结束');
     if (Platform.isAndroid) return android(cmd);
-    _process!.stdin.writeln(cmd);
-    await _process!.stdin.flush();
-    if (!await _lines!.moveNext().timeout(const Duration(seconds: 5))) throw StateError('协助已结束');
+    _channel!.write('$cmd\n');
+    await _channel!.flush();
+    final phase = cmd.split(' ').first;
+    if (!await _lines!.moveNext().timeout(const Duration(seconds: 5), onTimeout: () => throw StateError('输入服务响应超时：$phase')))
+      throw StateError('输入服务已退出：$phase');
     return _lines!.current;
   }
 
   void close() {
     if (_closed) return;
     _closed = true;
+    unawaited(_listener?.close());
+    _channel?.destroy();
+    unawaited(_lines?.cancel());
     if (Platform.isAndroid) {
       android('end');
     }

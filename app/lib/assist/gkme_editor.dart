@@ -4,13 +4,26 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:jni/jni.dart' as jni;
+import 'rfb_bridge.dart';
 
 class GkmeEditor {
+  static GkmeEditor? _active;
+  static Future<void> _switching = Future.value();
+  Future<void> _shutdown = Future.value();
   HttpServer? _server;
   WebSocket? _input;
   Process? _window;
   bool _closed = false;
   bool _nativeInput = false;
+  RfbBridge? _viewer;
+  bool get isOpen => !_closed && _server != null;
+  String? _disconnected;
+
+  void disconnect(String reason) {
+    _disconnected = reason;
+    _viewer?.close();
+    _input?.add('assist-ended $reason');
+  }
 
   void enableNativeInput() {
     _nativeInput = true;
@@ -23,17 +36,25 @@ class GkmeEditor {
     bool nativeInput, {
     required bool live,
     Map<String, Object>? presentation,
+    void Function(int)? previewMode,
+    void Function(bool)? previewVisibility,
+    int Function()? frameRevision,
     String? windowsExecutable,
   }) async {
     _nativeInput = nativeInput;
     final random = Random.secure();
     final token = base64UrlEncode(List.generate(24, (_) => random.nextInt(256)));
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 39276);
-    if (_closed) {
-      await server.close(force: true);
-      return;
-    }
-    _server = server;
+    final preparation = _switching.then((_) async {
+      if (_closed) return;
+      await _active?.close();
+      _active = this;
+      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 39276);
+      if (_closed) await _server!.close(force: true);
+    });
+    _switching = preparation.then<void>((_) {}, onError: (Object _) {});
+    await preparation;
+    if (_closed) return;
+    final server = _server!;
     final origin = 'http://127.0.0.1:${server.port}';
     final assets = (await AssetManifest.loadFromAssetBundle(rootBundle)).listAssets().toSet();
     if (_closed) return;
@@ -56,6 +77,21 @@ class GkmeEditor {
                   'gamepad.html' => 'index.html',
                   _ => requested,
                 };
+          if (path == 'remote' &&
+              live &&
+              presentation?['screen'] == true &&
+              _disconnected == null &&
+              request.headers.value('origin') == origin &&
+              WebSocketTransformer.isUpgradeRequest(request)) {
+            final ws = await WebSocketTransformer.upgrade(request);
+            if (_closed) {
+              await ws.close();
+              return;
+            }
+            _viewer?.close();
+            _viewer = RfbBridge(ws, frame: frame, revision: frameRevision ?? () => 0, nativeInput: () => _nativeInput, send: send);
+            return;
+          }
           if (path == 'input' && request.headers.value('origin') == origin && WebSocketTransformer.isUpgradeRequest(request)) {
             final ws = await WebSocketTransformer.upgrade(request);
             if (_closed) {
@@ -65,10 +101,20 @@ class GkmeEditor {
             _input?.close();
             _input = ws;
             ws.add(live ? 'assist-live' : 'assist-edit');
+            if (_disconnected != null) ws.add('assist-ended $_disconnected');
             if (_nativeInput) ws.add('windows-input');
             ws.listen(
               (msg) {
-                if (_closed || !identical(ws, _input) || msg is! String || msg.length > 48) return;
+                if (_closed || _disconnected != null || !identical(ws, _input) || msg is! String || msg.length > 48) return;
+                if (live && msg.startsWith('preview-mode ')) {
+                  final value = int.tryParse(msg.substring(13));
+                  if ([0, 30, 60].contains(value)) previewMode?.call(value!);
+                  return;
+                }
+                if (live && (msg == 'preview-visible 0' || msg == 'preview-visible 1')) {
+                  previewVisibility?.call(msg.endsWith('1'));
+                  return;
+                }
                 if (_nativeInput && validNativeInput(msg)) {
                   send(msg);
                   return;
@@ -82,6 +128,7 @@ class GkmeEditor {
               },
               onError: (Object _) {},
               onDone: () {
+                previewVisibility?.call(true);
                 if (_nativeInput && identical(ws, _input)) send('release-input');
               },
             );
@@ -95,9 +142,13 @@ class GkmeEditor {
             res.write(jsonEncode(presentation));
           } else if (path == 'frame') {
             final data = frame();
+            final revision = frameRevision?.call();
             if (data == null) {
               res.statusCode = 404;
+            } else if (revision != null && request.headers.value('If-None-Match') == '"$revision"') {
+              res.statusCode = 304;
             } else {
+              if (revision != null) res.headers.set('ETag', '"$revision"');
               res.headers.contentType = ContentType('image', 'jpeg');
               res.add(data);
             }
@@ -157,15 +208,20 @@ class GkmeEditor {
     }
   }
 
-  void close() {
+  Future<void> close() {
+    if (_closed) return _shutdown;
     _closed = true;
+    _viewer?.close();
     _input?.close();
-    _server?.close(force: true);
+    _shutdown = _server?.close(force: true).then<void>((_) {}) ?? Future.value();
     _window?.kill();
+    return _shutdown;
   }
 }
 
 bool validNativeInput(String value) {
   if (value == 'release-input') return true;
+  final pointer = RegExp(r'^pointer (10000|[0-9]{1,4}) (10000|[0-9]{1,4}) ([0-9]{1,3})$').firstMatch(value);
+  if (pointer != null) return int.parse(pointer[3]!) <= 127;
   return RegExp(r'^(?:key [0-9]{1,3} [01]|mb [0-4] [01]|move(?: -?[0-9]{1,4}){4})$').hasMatch(value);
 }

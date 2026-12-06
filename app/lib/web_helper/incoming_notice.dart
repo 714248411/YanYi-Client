@@ -23,7 +23,7 @@ void notifyIncoming(BrowserPeer peer, BrowserItem item, {bool canOpen = true}) {
       final title = peer.name.toJString();
       final message = text.toJString();
       try {
-        final posted = cls.staticMethodId('postChatNotification', '(Ljava/lang/String;Ljava/lang/String;)Z').call(cls, const jni.jbooleanType(), [
+        final posted = cls.staticMethodId('postChatNotification', '(Ljava/lang/String;Ljava/lang/String;)Z').call(cls, jni.jboolean.type, [
           title,
           message,
         ]);

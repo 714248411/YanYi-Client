@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -11,18 +12,92 @@ import 'package:refena_flutter/refena_flutter.dart';
 import 'host.dart';
 import 'gkme_editor.dart';
 import 'invitation.dart';
+import 'role_settings.dart' show assistRole;
+import 'preview_pacer.dart';
 
 class AssistPage extends StatefulWidget {
   final String? peerIp, requestInvite;
   final int? peerPort;
   final Future<void> Function(String)? sendRequest;
   final bool shareScreen;
-  const AssistPage({super.key, this.peerIp, this.peerPort, this.requestInvite, this.sendRequest, this.shareScreen = true});
+  final bool? controlRemote;
+  final ValueChanged<String>? routeInput;
+  const AssistPage({
+    super.key,
+    this.peerIp,
+    this.peerPort,
+    this.requestInvite,
+    this.sendRequest,
+    this.shareScreen = true,
+    this.routeInput,
+    this.controlRemote,
+  });
   @override
-  State<AssistPage> createState() => _AssistState();
+  State<AssistPage> createState() => AssistState();
 }
 
-class _AssistState extends State<AssistPage> {
+class AssistState extends State<AssistPage> {
+  void sendInput(String msg) {
+    if (!accepted || !controlling || peer == null) return;
+    if (widget.routeInput != null)
+      widget.routeInput!(msg);
+    else
+      sendDirectInput(msg);
+  }
+
+  void sendDirectInput(String msg) {
+    if (!accepted || !controlling || peer == null) return;
+    if (adaptivePreview) {
+      if (inputTimes.length >= 64) {
+        end('输入超过当前连接的处理速度');
+        return;
+      }
+      inputTimes.add(clock.elapsedMilliseconds);
+    }
+    peer!.add(msg);
+  }
+
+  PreviewPacer preview = PreviewPacer();
+  final clock = Stopwatch()..start();
+  final inputTimes = Queue<int>();
+  bool adaptivePreview = false, frameRequested = false;
+  bool previewVisible = true;
+  int requestedAt = 0, frameRevision = 0;
+  String sentPreview = '';
+
+  void selectFrameRate(int value) {
+    if (![0, 30, 60].contains(value)) return;
+    preview.mode = value;
+    updatePreview();
+    refresh();
+  }
+
+  void updatePreview() {
+    if (!accepted || !controlling || !adaptivePreview || !screen) return;
+    if (sentPreview != preview.command) {
+      sentPreview = preview.command;
+      peer?.add(sentPreview);
+    }
+  }
+
+  void requestFrame(int id) {
+    if (epoch != id || !accepted || !controlling || frameRequested) return;
+    // Keep input ahead of video; never queue frames behind pending input.
+    if (adaptivePreview && (!previewVisible || inputTimes.isNotEmpty)) {
+      if (inputTimes.isNotEmpty && clock.elapsedMilliseconds - inputTimes.first > 5000) {
+        end('按键处理超时，协助已停止');
+        return;
+      }
+      peer?.add('heartbeat');
+      poll = Timer(Duration(milliseconds: previewVisible ? 50 : 500), () => requestFrame(id));
+      return;
+    }
+    updatePreview();
+    frameRequested = true;
+    requestedAt = clock.elapsedMilliseconds;
+    peer?.add('poll');
+  }
+
   final code = TextEditingController();
   bool screen = true, working = false, controlling = false, accepted = false;
   String status = '', token = '', fingerprint = '', address = '';
@@ -61,12 +136,17 @@ class _AssistState extends State<AssistPage> {
       final currentPeer = peer;
       await next.open(
         (msg) {
-          if (accepted && controlling && identical(currentPeer, peer)) peer?.add(msg);
+          if (accepted && controlling && identical(currentPeer, peer)) sendInput(msg);
         },
         () => accepted && controlling && screen ? image : null,
         nativeInput,
         live: accepted && controlling,
-        presentation: accepted && controlling ? {'split': split, 'screen': screen, 'turns': quarterTurns} : null,
+        presentation: accepted && controlling
+            ? {'split': split, 'screen': screen, 'turns': quarterTurns, 'fps': preview.mode, 'mobile': Platform.isAndroid}
+            : null,
+        previewMode: selectFrameRate,
+        previewVisibility: (visible) => previewVisible = visible,
+        frameRevision: () => frameRevision,
       );
     } catch (_) {
       next.close();
@@ -98,13 +178,13 @@ class _AssistState extends State<AssistPage> {
   }
 
   void end([String reason = '协助已结束']) {
-    editor?.close();
+    editor?.disconnect(reason);
     epoch++;
     expiry?.cancel();
     poll?.cancel();
     final old = peer;
     peer = null;
-    old?.close();
+    old?.close(WebSocketStatus.normalClosure, reason.length <= 40 ? reason : '协助服务发生错误');
     server?.close(force: true);
     server = null;
     client?.close(force: true);
@@ -123,6 +203,11 @@ class _AssistState extends State<AssistPage> {
     working = false;
     frameBusy = false;
     pendingInputs = 0;
+    inputTimes.clear();
+    adaptivePreview = frameRequested = false;
+    previewVisible = true;
+    sentPreview = '';
+    preview = PreviewPacer();
     token = '';
     status = reason;
     refresh();
@@ -151,7 +236,12 @@ class _AssistState extends State<AssistPage> {
     status = '';
     refresh();
     try {
-      if (widget.sendRequest == null && Platform.isAndroid && AttendedHost.android('status') != 'ready') {
+      final role = await assistRole();
+      if (!mounted || epoch != id) return;
+      final controlsRemote = widget.controlRemote ?? widget.sendRequest != null;
+      if (widget.controlRemote == null && role == 'host' && controlsRemote) throw const FormatException('请在设置中选择控制端');
+      if (widget.controlRemote == null && role == 'controller' && !controlsRemote) throw const FormatException('请在设置中选择被控制端');
+      if (!controlsRemote && Platform.isAndroid && AttendedHost.android('status') != 'ready') {
         throw const FormatException('请在系统设置 → 无障碍中开启「言易远程协助」，然后返回。');
       }
       final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
@@ -212,7 +302,7 @@ class _AssistState extends State<AssistPage> {
     }
     peer = channel;
     channel.pingInterval = const Duration(seconds: 5);
-    if (widget.sendRequest != null) {
+    if (widget.controlRemote ?? widget.sendRequest != null) {
       expiry?.cancel();
       watchRemote(channel, id);
       return;
@@ -228,14 +318,20 @@ class _AssistState extends State<AssistPage> {
     );
     status = '设备 $remote 请求${screen ? "看屏并操作" : "仅操作（不传屏）"}';
     refresh();
+    if (widget.sendRequest != null && widget.controlRemote == false) await approve();
   }
 
   Future<void> approve() async {
     final id = epoch;
     if (accepted || working || peer == null) return;
     working = true;
+    expiry?.cancel();
+    status = '正在准备协助，等待系统授权与服务启动';
+    peer!.add('preparing');
     refresh();
     try {
+      if (widget.controlRemote == null && await assistRole() == 'controller') throw const FormatException('当前设备设置为控制端，请先切换为被控制端');
+      if (!mounted || epoch != id) return;
       final native = AttendedHost();
       host = native;
       await native.start(screen);
@@ -261,11 +357,21 @@ class _AssistState extends State<AssistPage> {
     try {
       if (msg == 'input-caps') {
         if (Platform.isWindows) peer?.add('windows-input');
+      } else if (msg == 'preview-caps') {
+        peer?.add('preview-v2');
+      } else if (msg == 'preview-ready') {
+        adaptivePreview = true;
+      } else if (msg == 'heartbeat') {
+        if (await host!.command('ping') != 'ok' && epoch == id) end();
+      } else if (RegExp(r'^preview [0-9]{1,3} [0-9]{3,4} [0-9]{2}$').hasMatch(msg)) {
+        final values = msg.split(' ').skip(1).map(int.parse).toList();
+        if (values[0] < 1 || values[0] > 240 || values[1] < 480 || values[1] > 1280 || values[2] < 35 || values[2] > 80) return;
+        await host!.command(msg);
       } else if (Platform.isWindows && validNativeInput(msg)) {
         await dispatchInput(msg, id);
       } else if (msg == 'poll' && !frameBusy) {
         frameBusy = true;
-        final data = await host!.command(screen ? 'frame' : 'ping');
+        final data = pendingInputs > 0 ? '' : await host!.command(screen ? 'frame' : 'ping');
         if (epoch != id) return;
         if (data == 'ended' || data == 'disabled') {
           end();
@@ -280,8 +386,8 @@ class _AssistState extends State<AssistPage> {
       } else if (RegExp(r'^gesture(?: (?:10000|[0-9]{1,4})){4}$').hasMatch(msg)) {
         await dispatchInput(msg, id);
       }
-    } catch (_) {
-      if (epoch == id) end();
+    } catch (e) {
+      if (epoch == id) end('协助服务异常：$e');
     }
   }
 
@@ -294,6 +400,7 @@ class _AssistState extends State<AssistPage> {
     try {
       final result = await host!.command(msg);
       if (epoch == id && result != 'ok') end();
+      if (epoch == id && adaptivePreview) peer?.add('input-ack');
     } finally {
       if (epoch == id) pendingInputs--;
     }
@@ -305,13 +412,16 @@ class _AssistState extends State<AssistPage> {
     status = '正在连接';
     refresh();
     try {
+      final role = await assistRole();
+      if (!mounted || epoch != id) return;
+      if (widget.controlRemote == null && widget.requestInvite == null && role == 'host') throw const FormatException('请在设置中选择控制端');
       final u = parseAssistInvite(code.text);
       final ws = await connectInvite(u, id);
       if (!mounted || epoch != id) {
         await ws.close();
         return;
       }
-      if (widget.requestInvite != null) {
+      if (!(widget.controlRemote ?? widget.requestInvite == null)) {
         peer = ws;
         working = false;
         ws.pingInterval = const Duration(seconds: 5);
@@ -368,18 +478,38 @@ class _AssistState extends State<AssistPage> {
     ws.listen(
       (msg) {
         if (epoch != id) return;
+        if (!accepted && msg == 'preparing') {
+          expiry?.cancel();
+          status = '对方已同意，正在准备协助，请等待系统授权与服务启动';
+          refresh();
+          return;
+        }
         if (!accepted && (msg == 'screen' || msg == 'blind')) {
           screen = msg == 'screen';
           accepted = true;
-          choosing = screen;
+          choosing = false;
           status = screen ? '看屏并操作' : '仅操作 · 不接收屏幕画面';
           refresh();
-          ws.add('poll');
           ws.add('input-caps');
-          if (!screen) openEditor();
+          ws.add('preview-caps');
+          preview.displayHz = View.of(context).display.refreshRate;
+          requestFrame(id);
+          if (widget.routeInput == null) openEditor();
           return;
         }
         if (!accepted) return;
+        if (msg == 'preview-v2') {
+          adaptivePreview = true;
+          ws.add('preview-ready');
+          updatePreview();
+          return;
+        }
+        if (msg == 'input-ack') {
+          if (inputTimes.isNotEmpty) {
+            preview.observeInput(clock.elapsedMilliseconds - inputTimes.removeFirst(), nowMs: clock.elapsedMilliseconds);
+          }
+          return;
+        }
         if (msg == 'windows-input') {
           nativeInput = true;
           editor?.enableNativeInput();
@@ -387,18 +517,20 @@ class _AssistState extends State<AssistPage> {
         }
         if (screen && msg is List<int> && msg.length <= 3000000) {
           image = Uint8List.fromList(msg);
-          refresh();
+          frameRevision++;
+          preview.observeFrame(clock.elapsedMilliseconds - requestedAt, clock.elapsedMilliseconds);
+          if (editor?.isOpen != true) refresh();
         } else if (msg != 'tick') {
           end('会话数据异常');
           return;
         }
         poll?.cancel();
-        poll = Timer(const Duration(milliseconds: 650), () {
-          if (epoch == id) ws.add('poll');
-        });
+        frameRequested = false;
+        final wait = !screen || !adaptivePreview ? 650 : preview.delayMs(clock.elapsedMilliseconds - requestedAt, empty: msg == 'tick');
+        poll = Timer(Duration(milliseconds: wait), () => requestFrame(id));
       },
       onDone: () {
-        if (epoch == id) end();
+        if (epoch == id) end(ws.closeReason?.isNotEmpty == true ? ws.closeReason! : '对方已断开协助');
       },
       onError: (Object _) {
         if (epoch == id) end('连接已断开');
@@ -422,11 +554,21 @@ class _AssistState extends State<AssistPage> {
           start = null;
           if (from == null) return;
           final to = position(e);
-          peer?.add('gesture ${[from.dx, from.dy, to.dx, to.dy].map((v) => (v * 10000).round()).join(" ")}');
+          sendInput('gesture ${[from.dx, from.dy, to.dx, to.dy].map((v) => (v * 10000).round()).join(" ")}');
         },
         child: child,
       );
     },
+  );
+
+  Widget frameRateSelector() => Wrap(
+    spacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      const Text('预览帧率'),
+      for (final value in [30, 60, 0])
+        ChoiceChip(label: Text(value == 0 ? '最高' : '$value 帧'), selected: preview.mode == value, onSelected: (_) => selectFrameRate(value)),
+    ],
   );
 
   Widget optionRow(String title, String yes, String no, bool? value, ValueChanged<bool> select) => Padding(
@@ -458,7 +600,7 @@ class _AssistState extends State<AssistPage> {
           children: [
             const ModalBarrier(dismissible: false, color: Colors.black54),
             AlertDialog(
-              title: const Text('协助设置'),
+              title: const Text('配对成功'),
               scrollable: true,
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -466,16 +608,22 @@ class _AssistState extends State<AssistPage> {
                   const ListTile(title: Text('连接方式'), trailing: Text('局域网直连')),
                   optionRow('显示方式', '分屏', '不分屏', splitChoice, (v) {
                     splitChoice = v;
-                    applyChoices();
+                    refresh();
                   }),
                   optionRow('画面方向', '旋转 90°', '不旋转', rotateChoice, (v) {
                     rotateChoice = v;
-                    applyChoices();
+                    refresh();
                   }),
+                  frameRateSelector(),
+                  const Text('画面随网速调整，优先保证按键响应。'),
                 ],
               ),
               actions: [
                 TextButton(onPressed: () => end(), child: const Text('取消')),
+                FilledButton(
+                  onPressed: splitChoice != null && rotateChoice != null ? applyChoices : null,
+                  child: const Text('保存并开始控制'),
+                ),
               ],
             ),
           ],
@@ -484,9 +632,10 @@ class _AssistState extends State<AssistPage> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: const Text('远程协助'),
+        automaticallyImplyLeading: widget.routeInput == null,
+        title: widget.routeInput == null ? const Text('远程协助') : null,
         actions: [
-          if ((controlling && accepted) || !active) TextButton(onPressed: openEditor, child: const Text('GKME 编辑器')),
+          if (accepted || !active) TextButton(onPressed: openEditor, child: const Text('GKME 编辑器')),
           if (controlling && accepted && screen)
             IconButton(
               tooltip: '画面顺时针旋转 90°',
@@ -503,6 +652,7 @@ class _AssistState extends State<AssistPage> {
           ? Column(
               children: [
                 Text(status),
+                if (screen) frameRateSelector(),
                 Expanded(
                   child: Center(
                     child: screen
@@ -527,6 +677,7 @@ class _AssistState extends State<AssistPage> {
               padding: const EdgeInsets.all(20),
               children: [
                 if (status.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 16), child: Text(status)),
+                if (!active && widget.sendRequest != null) FilledButton(onPressed: offer, child: const Text('重新连接')),
                 if (!active && widget.sendRequest == null && widget.requestInvite == null) ...[
                   const Text('接受协助'),
                   Wrap(

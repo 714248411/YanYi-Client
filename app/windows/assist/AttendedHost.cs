@@ -6,9 +6,16 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 
-// Private stdin/stdout transport owned by the running Flutter session. No network listener.
+// Connects only to the parent session's ephemeral loopback listener.
 class AttendedHost {
+    static TcpClient channel;
+    static TextReader commands=Console.In;
+    static TextWriter responses=Console.Out;
     [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     static readonly HashSet<int> heldKeys=new HashSet<int>();
     static readonly HashSet<int> heldMouse=new HashSet<int>();
@@ -44,6 +51,17 @@ class AttendedHost {
     static bool HandleInput(string line) {
         if(line=="release-input"){ReleaseInput();return true;}
         string[] p=line.Split(' ');
+        if(p.Length==4 && p[0]=="pointer") {
+            int x,y,mask;
+            if(!Int32.TryParse(p[1],out x)||!Int32.TryParse(p[2],out y)||!Int32.TryParse(p[3],out mask)||
+                x<0||x>10000||y<0||y>10000||mask<0||mask>127)return false;
+            Point at=Pixel(Screen.PrimaryScreen.Bounds,p[1],p[2]);
+            if(!SetCursorPos(at.X,at.Y))return false;
+            Mouse(0,(mask&1)!=0);Mouse(2,(mask&2)!=0);Mouse(1,(mask&4)!=0);
+            if((mask&8)!=0)mouse_event(2048,0,0,120,UIntPtr.Zero);
+            if((mask&16)!=0)mouse_event(2048,0,0,unchecked((uint)-120),UIntPtr.Zero);
+            return true;
+        }
         if(p.Length==3 && (p[0]=="key" || p[0]=="mb")){
             int code;if(!Int32.TryParse(p[1],out code)||(p[2]!="1" && p[2]!="0"))return false;
             if(p[0]=="key")Key(code,p[2]=="1");else Mouse(code,p[2]=="1");
@@ -63,33 +81,88 @@ class AttendedHost {
     static volatile bool active;
     static bool visible;
     static long heartbeat;
+    static volatile int previewFps=30, previewEdge=960, previewQuality=62;
+    static readonly AutoResetEvent captureRequest=new AutoResetEvent(false);
+    static string latestFrame="";
+    static long frameAt;
+    static readonly Stopwatch captureClock=Stopwatch.StartNew();
     static Point Pixel(Rectangle bounds, string x, string y) {
         int a = Int32.Parse(x), b = Int32.Parse(y);
         if (a < 0 || a > 10000 || b < 0 || b > 10000) throw new ArgumentException();
         return new Point(bounds.Left + (int)((bounds.Width - 1) * a / 10000L),
                          bounds.Top + (int)((bounds.Height - 1) * b / 10000L));
     }
-    static string Frame(Rectangle bounds) {
-        using (Bitmap raw = new Bitmap(bounds.Width,bounds.Height))
-        using (Graphics g = Graphics.FromImage(raw)) {
-            g.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size);
-            double scale = Math.Min(1,960.0/Math.Max(raw.Width,raw.Height));
-            using (Bitmap small = new Bitmap(raw,new Size(Math.Max(1,(int)(raw.Width*scale)),Math.Max(1,(int)(raw.Height*scale)))))
-            using (MemoryStream bytes = new MemoryStream()) {
-                small.Save(bytes,ImageFormat.Jpeg);
-                return Convert.ToBase64String(bytes.ToArray());
+    sealed class ScreenEncoder : IDisposable {
+        Bitmap raw,small;
+        Graphics source,target;
+        readonly MemoryStream bytes=new MemoryStream(128*1024);
+        readonly ImageCodecInfo jpeg=Array.Find(ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg");
+        public string Encode(Rectangle bounds,int edge,int quality) {
+            double scale=Math.Min(1,edge/(double)Math.Max(bounds.Width,bounds.Height));
+            int w=Math.Max(1,(int)(bounds.Width*scale)),h=Math.Max(1,(int)(bounds.Height*scale));
+            if(raw==null || raw.Size!=bounds.Size) {
+                if(source!=null)source.Dispose();if(raw!=null)raw.Dispose();
+                raw=new Bitmap(bounds.Width,bounds.Height);source=Graphics.FromImage(raw);
+            }
+            if(small==null || small.Width!=w || small.Height!=h) {
+                if(target!=null)target.Dispose();if(small!=null)small.Dispose();
+                small=new Bitmap(w,h);target=Graphics.FromImage(small);
+                target.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            }
+            source.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size);
+            target.DrawImage(raw,new Rectangle(0,0,w,h));
+            bytes.SetLength(0);
+            using(EncoderParameters parameters=new EncoderParameters(1)) {
+                parameters.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);
+                small.Save(bytes,jpeg,parameters);
+            }
+            return Convert.ToBase64String(bytes.GetBuffer(),0,(int)bytes.Length);
+        }
+        public void Dispose() {
+            if(source!=null)source.Dispose();if(target!=null)target.Dispose();
+            if(raw!=null)raw.Dispose();if(small!=null)small.Dispose();bytes.Dispose();
+        }
+    }
+    static void CaptureLoop() {
+        using(ScreenEncoder encoder=new ScreenEncoder()) {
+            long previous=0;
+            while(active) {
+                if(!captureRequest.WaitOne(500))continue;
+                if(!active)break;
+                int wait=(int)(1000/previewFps-(captureClock.ElapsedMilliseconds-previous));
+                if(wait>0)Thread.Sleep(wait);
+                if(!active)break;
+                previous=captureClock.ElapsedMilliseconds;
+                try {
+                    string frame=encoder.Encode(Screen.PrimaryScreen.Bounds,previewEdge,previewQuality);
+                    Interlocked.Exchange(ref frameAt,captureClock.ElapsedMilliseconds);
+                    Interlocked.Exchange(ref latestFrame,frame);
+                } catch(Exception) { Interlocked.Exchange(ref latestFrame,""); }
             }
         }
     }
+    static bool ConfigurePreview(string line) {
+        string[] p=line.Split(' ');int f,e,q;
+        if(p.Length!=4 || p[0]!="preview" || !Int32.TryParse(p[1],out f) || !Int32.TryParse(p[2],out e) || !Int32.TryParse(p[3],out q))return false;
+        if(f<1 || f>240 || e<480 || e>1280 || q<35 || q>80)return false;
+        previewFps=f;previewEdge=e;previewQuality=q;return true;
+    }
+    static string Frame() {
+        string frame=Interlocked.Exchange(ref latestFrame,"");
+        if(captureClock.ElapsedMilliseconds-Interlocked.Read(ref frameAt)>500)frame="";
+        captureRequest.Set();
+        return frame;
+    }
     static void Listen(Form banner) {
         try {
-            Console.WriteLine("ready"); Console.Out.Flush();
+            responses.WriteLine("ready"); responses.Flush();
             string line;
-            while(active && (line=Console.ReadLine())!=null) {
+            while(active && (line=commands.ReadLine())!=null) {
                 Interlocked.Exchange(ref heartbeat, DateTime.UtcNow.Ticks);
                 Rectangle bounds=Screen.PrimaryScreen.Bounds;
                 string reply="ok";
-                if(line=="frame" && visible) reply=Frame(bounds);
+                if(line=="frame" && visible) reply=Frame();
+                else if(ConfigurePreview(line)) { }
                 else if(line=="ping" || DispatchInput(line)) { }
                 else {
                     string[] p=line.Split(' ');
@@ -105,13 +178,24 @@ class AttendedHost {
                     } finally { mouse_event(4,0,0,0,UIntPtr.Zero); }
                 }
                 if (!active) break;
-                Console.WriteLine(reply); Console.Out.Flush();
+                responses.WriteLine(reply); responses.Flush();
             }
         } catch(Exception) { }
         finally { lock(heldKeys){active=false;ReleaseInput();} try { banner.BeginInvoke((Action)banner.Close); } catch(Exception) {} }
     }
     [STAThread] static void Main(string[] args) {
-        if(args.Length!=1 || (args[0]!="screen" && args[0]!="blind")) return;
+        if((args.Length!=1 && args.Length!=3) || (args[0]!="screen" && args[0]!="blind")) return;
+        if(args.Length==3) {
+            int port;
+            if(!Int32.TryParse(args[1],out port)||port<1||port>65535||args[2].Length!=44)return;
+            try {
+                channel=new TcpClient();channel.NoDelay=true;
+                channel.Connect(IPAddress.Loopback,port);
+                commands=new StreamReader(channel.GetStream(),new UTF8Encoding(false));
+                responses=new StreamWriter(channel.GetStream(),new UTF8Encoding(false));
+                responses.WriteLine(args[2]);responses.Flush();
+            }catch(Exception){return;}
+        }
         visible=args[0]=="screen";
         SetProcessDPIAware();
         Application.EnableVisualStyles();
@@ -130,8 +214,13 @@ class AttendedHost {
             timer.Interval=100; timer.Tick+=(s,e)=>{
                 if(GetAsyncKeyState(0x7B)<0 || DateTime.UtcNow.Ticks-Interlocked.Read(ref heartbeat)>TimeSpan.FromSeconds(12).Ticks) banner.Close();
             };
-            banner.Shown+=(s,e)=>{active=true;timer.Start();new Thread(()=>Listen(banner)){IsBackground=true}.Start();};
+            banner.Shown+=(s,e)=>{
+                active=true;timer.Start();
+                if(visible)new Thread(CaptureLoop){IsBackground=true,Priority=ThreadPriority.BelowNormal}.Start();
+                new Thread(()=>Listen(banner)){IsBackground=true}.Start();
+            };
             Application.Run(banner);
         }
+        if(channel!=null)channel.Close();
     }
 }

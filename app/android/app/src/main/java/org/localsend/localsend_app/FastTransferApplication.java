@@ -8,16 +8,22 @@ import android.os.Bundle;
 public final class FastTransferApplication extends Application implements Application.ActivityLifecycleCallbacks {
     private static FastTransferApplication app;
     private static java.lang.ref.WeakReference<Activity> mainActivity = new java.lang.ref.WeakReference<>(null);
+    private static java.lang.ref.WeakReference<Activity> editorActivity = new java.lang.ref.WeakReference<>(null);
     public static void openGkmeEditor(String url) {
         if (!url.matches("http://127\\.0\\.0\\.1:39276/[A-Za-z0-9_-]{32}/index\\.html")) return;
         Activity owner = mainActivity.get();
         if (owner == null || owner.isFinishing() || owner.isDestroyed()) throw new IllegalStateException("言易主界面已关闭");
-        owner.runOnUiThread(() -> owner.startActivity(new android.content.Intent(owner, GkmeEditor.class).putExtra("editor",url)));
+        owner.runOnUiThread(() -> {
+            Activity previous = editorActivity.get();
+            if (previous != null && !previous.isFinishing()) previous.finish();
+            owner.startActivity(new android.content.Intent(owner, GkmeEditor.class).putExtra("editor",url));
+        });
     }
     public static final class GkmeEditor extends Activity {
         private android.webkit.WebView view;
         @Override public void onCreate(Bundle state) {
             super.onCreate(state);
+            editorActivity = new java.lang.ref.WeakReference<>(this);
             String url=getIntent().getStringExtra("editor");
             if(url==null){finish();return;}
             view=new android.webkit.WebView(this);
@@ -35,14 +41,14 @@ public final class FastTransferApplication extends Application implements Applic
             view.setWebChromeClient(new android.webkit.WebChromeClient());
             android.widget.LinearLayout page = new android.widget.LinearLayout(this);
             page.setOrientation(android.widget.LinearLayout.VERTICAL);
-            android.widget.Button back = new android.widget.Button(this);
-            back.setText("返回言易");
-            back.setOnClickListener(v -> finish());
-            page.addView(back, -2, -2);
             page.addView(view, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
             setContentView(page);view.loadUrl(url);
         }
-        @Override public void onDestroy(){if(view!=null)view.destroy();super.onDestroy();}
+        @Override public void onDestroy(){
+            if(editorActivity.get()==this)editorActivity.clear();
+            if(view!=null)view.destroy();
+            super.onDestroy();
+        }
     }
     private static final String CHAT_CHANNEL = "yanyi_chat";
     private static final java.util.concurrent.atomic.AtomicInteger sequence = new java.util.concurrent.atomic.AtomicInteger();
