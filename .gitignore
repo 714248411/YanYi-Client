@@ -22,3 +22,12 @@
 
 # Generated at build time by makepri (see support/scripts/compile_windows_msix_helper.ps1)
 /support/build/msix/content/resources.pri
+
+# Native GKME release outputs. Corresponding sources and build instructions are
+# shipped in the YanYi source archive; never commit large installer/runtime files.
+/app/windows/gamepad_host/*.exe
+/app/windows/gamepad_host/*.dll
+/app/windows/gamepad_host/platform-tools/windows/*.exe
+/app/windows/gamepad_host/platform-tools/windows/*.dll
+/app/assets/native_gamepad/*.exe
+/app/assets/native_gamepad/*.apk

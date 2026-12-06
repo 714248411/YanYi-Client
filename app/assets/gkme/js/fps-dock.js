@@ -1,6 +1,6 @@
 // Android preview HUD. The full-size layer never participates in hit testing;
 // only the small handle and its open menu accept touch input.
-export function createFpsDock(rate, onChange) {
+export function createFpsDock(rate, onChange, viewport = document.body) {
   const root = document.createElement('div');
   root.id = 'fps-dock';
   const handle = document.createElement('button');
@@ -31,9 +31,13 @@ export function createFpsDock(rate, onChange) {
   const clamp = (v, a, b) => Math.max(a, Math.min(Math.max(a,b),v));
   function bounds() {
     const css = getComputedStyle(root), r = root.getBoundingClientRect();
-    const left = (parseFloat(css.paddingLeft)||0)+6, top = (parseFloat(css.paddingTop)||0)+6;
-    return {left,top,right:Math.max(left,r.width-(parseFloat(css.paddingRight)||0)-6-handle.offsetWidth),
-      bottom:Math.max(top,r.height-(parseFloat(css.paddingBottom)||0)-6-handle.offsetHeight)};
+    const area = viewport.getBoundingClientRect();
+    const rail = document.getElementById('left-controls'), railRect = rail?.getBoundingClientRect();
+    const left = Math.max(area.left,parseFloat(css.paddingLeft)||0,railRect?.right || 0)+6;
+    const top = Math.max(area.top,parseFloat(css.paddingTop)||0)+6;
+    const right = Math.min(area.right, r.width-(parseFloat(css.paddingRight)||0));
+    const bottom = Math.min(area.bottom,r.height-(parseFloat(css.paddingBottom)||0));
+    return {left,top,right:Math.max(left,right-6-handle.offsetWidth),bottom:Math.max(top,bottom-6-handle.offsetHeight)};
   }
   function place(x,y) {
     const b = bounds();
@@ -57,7 +61,8 @@ export function createFpsDock(rate, onChange) {
   }
   function closeMenu() {menu.hidden=true;handle.setAttribute('aria-expanded','false');}
   function update() {
-    handle.textContent = (fps == null ? '等待画面' : fps+' FPS')+' · '+(rate.value==='0'?'最高':rate.value+' 帧');
+    handle.textContent = fps == null ? '等待画面' : fps+' FPS';
+    handle.title = '目标帧率 · '+(rate.value==='0'?'最高':rate.value+' 帧');
     for (const button of menu.children) button.setAttribute('aria-pressed',String(button.dataset.rate===rate.value));
   }
   handle.onpointerdown = e => {
@@ -83,15 +88,16 @@ export function createFpsDock(rate, onChange) {
     if (!menu.hidden) return closeMenu();
     update();menu.hidden=false;handle.setAttribute('aria-expanded','true');
     const r=handle.getBoundingClientRect(), b=bounds();
-    menu.style.left=clamp(r.left,b.left,root.clientWidth-menu.offsetWidth-6)+'px';
-    menu.style.top=clamp(r.bottom+5,b.top,root.clientHeight-menu.offsetHeight-6)+'px';
+    menu.style.left=clamp(r.left,b.left,b.right+handle.offsetWidth-menu.offsetWidth)+'px';
+    menu.style.top=clamp(r.bottom+5,b.top,b.bottom+handle.offsetHeight-menu.offsetHeight)+'px';
   };
   document.addEventListener('pointerdown',e=>{if(!handle.contains(e.target)&&!menu.contains(e.target))closeMenu();},true);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu();});
   new ResizeObserver(restore).observe(root);
+  new ResizeObserver(restore).observe(viewport);
   update();restore();
   return {
     update(value){fps=value;update();},
-    visible(value){root.hidden=!value;if(!value)closeMenu();else restore();},
+    visible(value){if(root.hidden===!value)return;root.hidden=!value;if(!value)closeMenu();else restore();},
   };
 }

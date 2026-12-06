@@ -9,6 +9,7 @@ class RfbBridge {
   final WebSocket socket;
   final Uint8List? Function() frame;
   final int Function() revision;
+  final (int, int)? Function()? videoSize;
   final bool Function() nativeInput;
   final void Function(String) send;
   final List<int> _buffer = [];
@@ -18,10 +19,18 @@ class RfbBridge {
   List<int>? _down;
   Timer? _timer;
 
-  RfbBridge(this.socket, {required this.frame, required this.revision, required this.nativeInput, required this.send}) {
+  RfbBridge(
+    this.socket, {
+    required this.frame,
+    required this.revision,
+    required this.nativeInput,
+    required this.send,
+    bool frameNotifications = false,
+    this.videoSize,
+  }) {
     socket.add(ascii.encode('RFB 003.008\n'));
     socket.listen(_receive, onDone: close, onError: (Object _) => close());
-    _timer = Timer.periodic(const Duration(milliseconds: 8), (_) => _paint());
+    if (!frameNotifications) _timer = Timer.periodic(const Duration(milliseconds: 8), (_) => _paint());
   }
 
   void _receive(dynamic data) {
@@ -62,7 +71,7 @@ class RfbBridge {
       if (_buffer.isEmpty) return false;
       _drop(1);
       _phase = 3;
-      final size = jpegSize(frame());
+      final size = videoSize?.call() ?? jpegSize(frame());
       if (size != null) {
         _width = size.$1;
         _height = size.$2;
@@ -138,7 +147,17 @@ class RfbBridge {
 
   void _paint() {
     if (_closed || _phase != 3 || !_tight || !_requested || revision() == _revision) return;
-    final jpeg = frame(), size = jpegSize(frame());
+    final video = videoSize?.call();
+    if (video != null) {
+      if (_resize && (video.$1 != _width || video.$2 != _height)) {
+        _width = video.$1;
+        _height = video.$2;
+        socket.add(Uint8List.fromList([0, 0, 0, 1, ..._rectangle(-223)]));
+        _requested = false;
+      }
+      return;
+    }
+    final jpeg = frame(), size = jpegSize(jpeg);
     if (jpeg == null || size == null || jpeg.length >= 4194304) return;
     final changed = size.$1 != _width || size.$2 != _height;
     if (changed && !_resize) return;
@@ -161,6 +180,8 @@ class RfbBridge {
     _revision = revision();
     _requested = false;
   }
+
+  void frameAvailable() => _paint();
 
   Uint8List _rectangle(int encoding) =>
       (ByteData(12)

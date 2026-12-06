@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:jni/jni.dart' as jni;
 
 class AttendedHost {
   final String? executablePath;
-  AttendedHost({this.executablePath});
+  final void Function(Uint8List)? videoFrame;
+  AttendedHost({this.executablePath, this.videoFrame});
   Process? _process;
   ServerSocket? _listener;
   Socket? _channel;
@@ -49,7 +51,7 @@ class AttendedHost {
         process.kill();
         throw StateError('会话已结束');
       }
-      unawaited(process.stdout.drain<void>());
+      unawaited(_readVideo(process.stdout));
       unawaited(process.stderr.drain<void>());
       final channel = _channel = await listener.first.timeout(const Duration(seconds: 30));
       await listener.close();
@@ -65,6 +67,43 @@ class AttendedHost {
     } catch (_) {
       close();
       rethrow;
+    }
+  }
+
+  Future<void> _readVideo(Stream<List<int>> stream) async {
+    final header = ByteData(4);
+    var used = 0, offset = 0;
+    Uint8List? payload;
+    try {
+      await for (final bytes in stream) {
+        var pos = 0;
+        while (pos < bytes.length && !_closed) {
+          if (payload == null) {
+            while (used < 4 && pos < bytes.length) {
+              header.setUint8(used++, bytes[pos++]);
+            }
+            if (used < 4) continue;
+            final size = header.getUint32(0);
+            used = offset = 0;
+            if (size > 3000000) throw const FormatException('Video size');
+            if (size == 0) {
+              videoFrame?.call(Uint8List(0));
+              continue;
+            }
+            payload = Uint8List(size);
+          }
+          final count = min(payload.length - offset, bytes.length - pos);
+          payload.setRange(offset, offset + count, bytes, pos);
+          pos += count;
+          offset += count;
+          if (offset == payload.length) {
+            videoFrame?.call(payload);
+            payload = null;
+          }
+        }
+      }
+    } catch (_) {
+      if (!_closed) videoFrame?.call(Uint8List(0));
     }
   }
 

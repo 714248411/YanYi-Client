@@ -1,0 +1,562 @@
+diff --git a/Core/GamepadSession.cs b/Core/GamepadSession.cs
+index 0b0e1a3..eaec835 100644
+--- a/Core/GamepadSession.cs
++++ b/Core/GamepadSession.cs
+@@ -47,6 +47,20 @@ public class GamepadSession : IDisposable
+     // Virtual USB HID keyboard + mouse (USB/IP backend). Created when the
+     // session connects and kept for the session's lifetime so mode switches
+     // never tear them down.
++    private readonly MouseReceiptCounter _mouseReceipts = new();
++    private readonly MouseInputQueue _mouseInputs = new();
++    private volatile bool _reportMouse;
++    private void ReportMouseReceipt()
++    {
++        if (!_reportMouse || _disposed) return;
++        var receipt = _mouseReceipts.Snapshot(IsReady, _kbMouse?.MouseReady == true);
++        if (receipt == null) return;
++        var status = _mouseInputs.Status;
++        receipt.WaitingReports = (uint)status.Waiting;
++        receipt.DiscardedReports = status.Discarded;
++        _ = SendAsync(new ServerToClient { MouseReceipt = receipt });
++    }
++
+     private readonly object _kbMouseLock = new();
+     private VirtualKeyboardMouse? _kbMouse;
+     private bool _kbMouseCreating;
+@@ -163,30 +177,41 @@ public class GamepadSession : IDisposable
+             // Wait for an input packet or a periodic wake (vibration/telemetry).
+             // 500ms timeout keeps the compact frame + audio drain running at ~2 Hz
+             // when no input arrives, without fighting Windows timer throttling.
+-            if (!_inputReceived.Wait(500, ct))
++            int timeout = _mouseInputs.Status.Waiting == 0 ? 500 : (_kbMouse == null ? 50 : 4);
++            if (!_inputReceived.Wait(timeout, ct))
+             {
+                 // Periodic wake — re-publish the compact frame + test-tone state.
+-                if (_downlink.TestToneEnabled) _downlink.PublishTestToneState();
+-                if (Controller != null) _downlink.PublishCompactFrame();
++                FlushMouseInputs();
++                if (timeout == 500)
++                {
++                    if (_downlink.TestToneEnabled) _downlink.PublishTestToneState();
++                    if (Controller != null) _downlink.PublishCompactFrame();
++                }
++                ReportMouseReceipt();
+                 continue;
+             }
+ 
+             // Input arrived — drain ALL queued inputs immediately, in order,
+             // with no rate limit and no dropped transitions.
+             _inputReceived.Reset();
+-            while (Controller != null && _inputQueue.TryDequeue(out var input))
++            FlushMouseInputs();
++            for (int i = 0; i < 32 && _inputQueue.TryDequeue(out var input); i++)
+             {
+                 try
+                 {
+-                    _persona.WriteInput(input, _personaHost);
+-                    SubmitMouseAndTouchpad(input);
+-                    SubmitPrecisionTouchpad(input);
++                    if (Controller != null) _persona.WriteInput(input, _personaHost);
+                 }
+                 catch { }
+ 
+-                try { SubmitKeyboardInput(input); } catch { }
++                if (Controller != null)
++                {
++                    try { SubmitPrecisionTouchpad(input); } catch { }
++                    try { SubmitKeyboardInput(input); } catch { }
++                }
+             }
+ 
++            if (!_inputQueue.IsEmpty) _inputReceived.Set();
++            ReportMouseReceipt();
+             // Re-publish the compact frame on every input wake.
+             if (Controller != null) _downlink.PublishCompactFrame();
+         }
+@@ -199,10 +224,11 @@ public class GamepadSession : IDisposable
+             await Task.Delay(1000, ct);
+             if (_disposed) return;
+             if (_switchingMode) continue;
+-            if (Controller == null) continue;
++            if (Controller == null && !(_reportMouse && _kbMouse != null)) continue;
+             if ((DateTime.UtcNow - _lastReceiveTime).TotalMilliseconds > ConnectionTimeoutMs)
+             {
+                 _readyFired = false;
++                _reportMouse = false;
+                 ResetController();
+                 try { OnConnectionLost?.Invoke(this); } catch { }
+             }
+@@ -227,21 +253,18 @@ public class GamepadSession : IDisposable
+         catch { }
+     }
+ 
+-    public void HandleUdpGamepadInput(GamepadInput input)
+-    {
+-        _lastReceiveTime = DateTime.UtcNow;
+-        if (!IsReady) return;
+-        _inputQueue.Enqueue(input);
+-        _inputReceived.Set();
+-    }
++    public void HandleUdpGamepadInput(GamepadInput input) => ReportGamepadInput(input);
+ 
+     /// <summary>收包线程直调入口（无速率限制，入队后立即唤醒上报线程）。</summary>
+     public void ReportGamepadInput(GamepadInput input)
+     {
++        if (_reportMouse) _mouseReceipts.Observe(input, false);
+         _lastReceiveTime = DateTime.UtcNow;
+-        if (!IsReady) return;
+-        _inputQueue.Enqueue(input);
+-        _inputReceived.Set();
++        bool ready = IsReady;
++        if (_disposed || (!ready && !_reportMouse)) return;
++        bool mouseChanged = _mouseInputs.Offer(input);
++        if (ready) _inputQueue.Enqueue(input);
++        if (ready || mouseChanged) _inputReceived.Set();
+     }
+ 
+     public async Task SendAsync(IMessage message)
+@@ -263,6 +286,7 @@ public class GamepadSession : IDisposable
+     {
+         if (_disposed) return;
+ 
++        _reportMouse = hello.RequestMouseReceipts;
+         bool infoChanged = false;
+         if (!string.IsNullOrWhiteSpace(hello.DeviceName) && hello.DeviceName != Device.DeviceName)
+         {
+@@ -524,21 +548,19 @@ public class GamepadSession : IDisposable
+     private void OnDualsenseAudioFrames(GKAudioOutput output, ReadOnlyMemory<byte> pcm)
+         => _downlink.PushPcm(
+             PcmSourceLayout.DualsenseFourChannel, output.Channels, output.SampleRateHz, output.BitsPerSample, pcm.Span);
+-    /// <summary>Forwards the frame's mouse movement / scroll / buttons to the
+-    /// virtual USB HID mouse on the USB/IP backend. The device is created when
+-    /// the session connects, so it is already live by the time frames arrive.</summary>
+-    private void SubmitMouseAndTouchpad(GamepadInput input)
++    /// <summary>Release queued motion and button edges as the virtual mouse becomes ready.</summary>
++    private void FlushMouseInputs()
+     {
+-        bool active = input.MouseDx != 0 || input.MouseDy != 0
+-                   || input.MouseWheel != 0 || input.MousePan != 0
+-                   || input.MouseButtons != 0;
+-        var kbMouse = _kbMouse;
+-        if (kbMouse == null && active)
+-            kbMouse = EnsureKeyboardMouse();
+-        if (kbMouse == null) return;
++        if (_disposed) return;
++        var mouse = _kbMouse;
++        mouse?.PrepareMouse();
++        if (_mouseInputs.Status.Waiting == 0) return;
++        _mouseInputs.Flush(mouse ?? EnsureKeyboardMouse(), ObserveSubmittedMouse);
++    }
+ 
+-        kbMouse.SubmitMouse(input.MouseDx, input.MouseDy,
+-                            input.MouseWheel, input.MousePan, input.MouseButtons);
++    private void ObserveSubmittedMouse(GamepadInput frame)
++    {
++        if (_reportMouse) _mouseReceipts.Observe(frame, true);
+     }
+ 
+     /// <summary>Forwards the frame's full keyboard state (modifier bitmask +
+@@ -617,7 +639,11 @@ public class GamepadSession : IDisposable
+                 _kbMouseCreating = false;
+             }
+             if (orphaned) created.Dispose();
+-            else Log.Info("virtual keyboard/mouse attached (HID keyboard + mouse)");
++            else
++            {
++                _inputReceived.Set();
++                Log.Info("virtual keyboard/mouse attached (HID keyboard + mouse)");
++            }
+         });
+ 
+         return null;
+@@ -851,6 +877,7 @@ public class GamepadSession : IDisposable
+     {
+         if (_disposed) return;
+         _disposed = true;
++        _mouseInputs.Reset();
+         _cts.Cancel();
+         VirtualKeyboardMouse? kbMouse;
+         lock (_kbMouseLock)
+@@ -1023,14 +1050,11 @@ public class GamepadSession : IDisposable
+ 
+     private void ResetController()
+     {
+-        if (Controller == null) return;
+-        try
++        _mouseInputs.Reset();
++        if (Controller != null)
+         {
+-            var neutral = new GamepadInput();
+-            _persona.WriteInput(neutral, _personaHost);
+-            SubmitMouseAndTouchpad(neutral);
++            try { _persona.WriteInput(new GamepadInput(), _personaHost); } catch { }
+         }
+-        catch { }
+ 
+         // Release any keys / mouse buttons the virtual HID devices may still be
+         // holding, so a dropped link can't leave the host with a stuck key.
+diff --git a/Core/MouseInputQueue.cs b/Core/MouseInputQueue.cs
+new file mode 100644
+index 0000000..a064608
+--- /dev/null
++++ b/Core/MouseInputQueue.cs
+@@ -0,0 +1,91 @@
++using GamepadEmu.Protocol;
++
++namespace GKME.Core;
++
++/// <summary>Keep relative motion and button edges in receive order until the
++/// virtual mouse can accept them. Neutral keepalives never displace a tap.</summary>
++internal sealed class MouseInputQueue
++{
++    private const int Capacity = 256;
++    private const long MaxAgeMs = 1500;
++    private readonly object gate = new();
++    private readonly Queue<(long Time, GamepadInput Input)> pending = new();
++    private uint requestedButtons;
++    private uint submittedButtons;
++    private uint discarded;
++
++    public (int Waiting, uint Discarded) Status
++    {
++        get
++        {
++            lock (gate)
++                return (pending.Count + (NeedsRelease ? 1 : 0), discarded);
++        }
++    }
++
++    private bool NeedsRelease => pending.Count == 0 && (submittedButtons & ~requestedButtons) != 0;
++
++    public bool Offer(GamepadInput frame)
++    {
++        lock (gate)
++        {
++            if (frame.MouseButtons == requestedButtons &&
++                frame.MouseDx == 0 && frame.MouseDy == 0 && frame.MouseWheel == 0 && frame.MousePan == 0)
++                return false;
++            requestedButtons = frame.MouseButtons;
++            if (pending.Count == Capacity)
++            {
++                pending.Dequeue();
++                discarded++;
++            }
++            pending.Enqueue((Environment.TickCount64, frame));
++            return true;
++        }
++    }
++
++    public void Flush(VirtualKeyboardMouse? mouse, Action<GamepadInput> onSubmitted)
++    {
++        lock (gate)
++        {
++            long now = Environment.TickCount64;
++            while (pending.TryPeek(out var entry))
++            {
++                if (now - entry.Time > MaxAgeMs)
++                {
++                    pending.Dequeue();
++                    discarded++;
++                    continue;
++                }
++                if (mouse == null || !Submit(mouse, entry.Input)) return;
++                pending.Dequeue();
++                submittedButtons = entry.Input.MouseButtons;
++                onSubmitted(entry.Input);
++            }
++            // A stale press must never fire later. Always reconcile any button
++            // release the Windows mouse still needs, even if its frame expired.
++            if (mouse != null && NeedsRelease)
++            {
++                var release = new GamepadInput { MouseButtons = submittedButtons & requestedButtons };
++                if (Submit(mouse, release))
++                {
++                    submittedButtons = release.MouseButtons;
++                    onSubmitted(release);
++                }
++            }
++        }
++    }
++
++    private static bool Submit(VirtualKeyboardMouse mouse, GamepadInput input) =>
++        mouse.SubmitMouse(input.MouseDx, input.MouseDy, input.MouseWheel, input.MousePan,
++                          input.MouseButtons, waitForPreviousMs: 0);
++
++    public void Reset()
++    {
++        lock (gate)
++        {
++            pending.Clear();
++            requestedButtons = 0;
++            submittedButtons = 0;
++        }
++    }
++}
+diff --git a/Core/MouseReceiptCounter.cs b/Core/MouseReceiptCounter.cs
+new file mode 100644
+index 0000000..7372765
+--- /dev/null
++++ b/Core/MouseReceiptCounter.cs
+@@ -0,0 +1,49 @@
++using GamepadEmu.Protocol;
++
++namespace GKME.Core;
++
++// Socket intake and HID submission run on different threads. Each records a
++// complete stream, including neutral releases and legitimate repeated moves.
++internal sealed class MouseReceiptCounter
++{
++    private readonly object gate = new();
++    private readonly MouseReceipt total = new();
++    private bool receivedHeld, submittedHeld;
++    private long nextReport;
++
++    public void Observe(GamepadInput frame, bool submitted)
++    {
++        lock (gate)
++        {
++            bool moved = frame.MouseDx != 0 || frame.MouseDy != 0;
++            bool held = (frame.MouseButtons & 1) != 0;
++            if (submitted)
++            {
++                if (moved) total.SubmittedMoves++;
++                if (held && !submittedHeld) total.SubmittedDown++;
++                if (!held && submittedHeld) total.SubmittedUp++;
++                submittedHeld = held;
++            }
++            else
++            {
++                if (moved) total.ReceivedMoves++;
++                if (held && !receivedHeld) total.ReceivedDown++;
++                if (!held && receivedHeld) total.ReceivedUp++;
++                receivedHeld = held;
++            }
++        }
++    }
++
++    public MouseReceipt? Snapshot(bool gamepadReady, bool mouseReady)
++    {
++        lock (gate)
++        {
++            long now = Environment.TickCount64;
++            if (now < nextReport) return null;
++            nextReport = now + 500;
++            total.GamepadReady = gamepadReady;
++            total.MouseReady = mouseReady;
++            return total.Clone();
++        }
++    }
++}
+diff --git a/Core/VirtualKeyboardMouse.cs b/Core/VirtualKeyboardMouse.cs
+index ed39407..99aa4bb 100644
+--- a/Core/VirtualKeyboardMouse.cs
++++ b/Core/VirtualKeyboardMouse.cs
+@@ -40,6 +40,8 @@ internal sealed class VirtualKeyboardMouse : IDisposable
+     private bool _hasKeyboardReport;
+ 
+     private readonly byte[] _mouseReport = new byte[MouseReportSize];
++    private byte _lastMouseButtons;
++    private bool _mouseReadPending;
+ 
+     public VirtualKeyboardMouse(GKContext context)
+     {
+@@ -68,6 +70,53 @@ internal sealed class VirtualKeyboardMouse : IDisposable
+     /// <summary>The live mouse controller (for teardown bookkeeping).</summary>
+     public GKController Mouse => _mouse;
+ 
++    // Attaching to the bus precedes Windows opening the mouse endpoint.
++    private int _initialRead;
++    private long _nextRegistrationCheck;
++    private long _registeredAt;
++    private static readonly byte[] NeutralMouseReport = new byte[MouseReportSize];
++    public bool MouseReady { get; private set; }
++
++    public void PrepareMouse()
++    {
++        lock (_lock)
++        {
++            if (_disposed) return;
++            int reads = _mouse.UsbipHandle?.Device.InputReadCount ?? 0;
++            if (reads == 0)
++            {
++                MouseReady = false;
++                _initialRead = 0;
++                _registeredAt = 0;
++                _nextRegistrationCheck = 0;
++                _lastMouseButtons = 0;
++                return;
++            }
++            if (MouseReady) return;
++            if (_initialRead == 0)
++            {
++                // A neutral first sample establishes the Windows HID baseline.
++                // Keep user actions in the session queue until Windows asks again.
++                try { _mouse.SubmitRawReport(NeutralMouseReport); }
++                catch { return; }
++                _initialRead = reads;
++                _mouseReadPending = true;
++            }
++            else if (reads != _initialRead)
++            {
++                long now = Environment.TickCount64;
++                if (_registeredAt == 0 && now >= _nextRegistrationCheck)
++                {
++                    _nextRegistrationCheck = now + 32;
++                    if (WindowsMouseRegistration.IsRegistered()) _registeredAt = now;
++                }
++                // Windows starts HID reads during enumeration. Mouse class and
++                // desktop input settle after registration, independently of USB/IP.
++                MouseReady = _registeredAt != 0 && now - _registeredAt >= 250;
++            }
++        }
++    }
++
+     /// <summary>Push the full keyboard state. <paramref name="modifiers"/> is the
+     /// HID modifier bitmask (bit 0 = Left Ctrl … bit 7 = Right GUI);
+     /// <paramref name="keys"/> are HID keyboard-page usages (0x04–0xFF,
+@@ -106,30 +155,41 @@ internal sealed class VirtualKeyboardMouse : IDisposable
+         }
+     }
+ 
+-    /// <summary>Push one mouse frame. The report is transmitted on <b>every</b>
+-    /// call — not only when the deltas are non-zero — so the mouse keeps the
+-    /// same report cadence as the gamepad personas (and Windows' mouse stack
+-    /// keeps reading it at the endpoint interval instead of only at the rate
+-    /// input deltas happen to occur). Buttons: bit 0 left, 1 right, 2 middle,
++    /// <summary>Push a relative movement or a change in button state.
++    /// Buttons: bit 0 left, 1 right, 2 middle,
+     /// 3 back, 4 forward. <paramref name="wheel"/> / <paramref name="pan"/> are
+     /// 16-bit relative values in WHEEL_DELTA units: the descriptor declares a
+     /// 120-count Resolution Multiplier, so the host maps one detent to 120 raw
+     /// units and keeps the sub-detent precision for high-resolution scrolling.</summary>
+-    public void SubmitMouse(int dx, int dy, int wheel, int pan, uint buttons)
++    public bool SubmitMouse(int dx, int dy, int wheel, int pan, uint buttons, int waitForPreviousMs = 16)
+     {
+         lock (_lock)
+         {
+-            if (_disposed) return;
+-
+-            _mouseReport[0] = (byte)(buttons & 0xFF);
++            if (_disposed || !MouseReady) return false;
++
++            byte level = (byte)(buttons & 0xFF);
++            if (dx == 0 && dy == 0 && wheel == 0 && pan == 0 && level == _lastMouseButtons)
++                return true;
++
++            // GKMD uses one shared slot. Let its USB/IP pump copy the preceding
++            // report before writing a new delta or button edge into that slot.
++            if (_mouseReadPending && !GKMD.Internal.SharedMemoryIO.WaitInputRead(_mouse.Index, waitForPreviousMs))
++                return false;
++            _mouseReadPending = false;
++            _mouseReport[0] = level;
+             WriteInt16LE(_mouseReport, 1, dx);
+             WriteInt16LE(_mouseReport, 3, dy);
+             WriteInt16LE(_mouseReport, 5, wheel);
+             WriteInt16LE(_mouseReport, 7, pan);
+ 
+-            try { _mouse.SubmitRawReport(_mouseReport); }
+-            catch (ObjectDisposedException) { return; }
+-            catch { return; }
++            try
++            {
++                _mouse.SubmitRawReport(_mouseReport);
++                _lastMouseButtons = level;
++                _mouseReadPending = true;
++                return true;
++            }
++            catch { return false; }
+         }
+     }
+ 
+diff --git a/Core/WindowsMouseRegistration.cs b/Core/WindowsMouseRegistration.cs
+new file mode 100644
+index 0000000..ce2d50e
+--- /dev/null
++++ b/Core/WindowsMouseRegistration.cs
+@@ -0,0 +1,45 @@
++using System.Runtime.InteropServices;
++
++namespace GKME.Core;
++
++internal static class WindowsMouseRegistration
++{
++    [StructLayout(LayoutKind.Sequential)]
++    private struct RawDevice
++    {
++        public IntPtr Handle;
++        public uint Type;
++    }
++
++    [DllImport("user32.dll")]
++    private static extern unsafe uint GetRawInputDeviceList(RawDevice* devices, ref uint count, uint size);
++
++    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
++    private static extern unsafe uint GetRawInputDeviceInfoW(IntPtr device, uint command, char* name, ref uint length);
++
++    // Match the VID/PID of GKMD's "mouse" profile on the Win32 desktop.
++    internal static unsafe bool IsRegistered()
++    {
++        if (!OperatingSystem.IsWindows()) return true;
++        uint count = 0;
++        uint size = (uint)sizeof(RawDevice);
++        if (GetRawInputDeviceList(null, ref count, size) == uint.MaxValue || count == 0) return false;
++        var devices = new RawDevice[count];
++        fixed (RawDevice* list = devices)
++        {
++            uint found = GetRawInputDeviceList(list, ref count, size);
++            if (found == uint.MaxValue) return false;
++            char* name = stackalloc char[1024];
++            for (uint i = 0; i < found; i++)
++            {
++                if (list[i].Type != 0) continue; // RIM_TYPEMOUSE
++                uint length = 1024;
++                uint copied = GetRawInputDeviceInfoW(list[i].Handle, 0x20000007, name, ref length);
++                if (copied == uint.MaxValue || copied == 0) continue;
++                if (new ReadOnlySpan<char>(name, (int)copied).Contains(
++                    "VID_2E8A&PID_0011", StringComparison.OrdinalIgnoreCase)) return true;
++            }
++        }
++        return false;
++    }
++}
+diff --git a/proto/gamepad_state.proto b/proto/gamepad_state.proto
+index ffc1c5c..f067043 100644
+--- a/proto/gamepad_state.proto
++++ b/proto/gamepad_state.proto
+@@ -30,6 +30,7 @@ message Hello {
+   string device_name = 2;
+   uint32 controller_index = 4;
+   string mac_address = 5;
++  bool request_mouse_receipts = 31;
+ }
+ 
+ message GamepadInput {
+@@ -98,6 +99,7 @@ message ServerToClient {
+     LedState led_state = 9;
+     TestTone test_tone = 10;
+     HdRumble hd_rumble = 12;
++    MouseReceipt mouse_receipt = 13;
+   }
+ }
+ 
+@@ -150,6 +152,20 @@ message AudioFrame {
+   bytes pcm = 6;
+ }
+ 
++// Cumulative mouse reports for an explicitly connected YanYi controller.
++message MouseReceipt {
++  uint32 received_moves = 1;
++  uint32 received_down = 2;
++  uint32 received_up = 3;
++  uint32 submitted_moves = 4;
++  uint32 submitted_down = 5;
++  uint32 submitted_up = 6;
++  bool gamepad_ready = 7;
++  bool mouse_ready = 8;
++  uint32 waiting_reports = 9;
++  uint32 discarded_reports = 10;
++}
++
+ message ServerHello {
+   uint32 protocol_version = 1;
+   string host_name = 2;

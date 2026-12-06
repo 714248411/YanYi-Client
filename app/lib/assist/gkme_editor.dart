@@ -16,10 +16,30 @@ class GkmeEditor {
   bool _closed = false;
   bool _nativeInput = false;
   RfbBridge? _viewer;
+  bool get viewerConnected => _input?.readyState == WebSocket.open;
   bool get isOpen => !_closed && _server != null;
+  void frameAvailable() => _viewer?.frameAvailable();
   String? _disconnected;
+  jni.JClass? _codec;
+  jni.JString? _videoToken;
+  bool feedVideo(Uint8List packet) {
+    final cls = _codec, token = _videoToken;
+    if (_closed || cls == null || token == null) return false;
+    final bytes = jni.JByteArray.of(packet);
+    try {
+      return cls.staticMethodId('offer', '(Ljava/lang/String;[B)Z').call(cls, jni.jboolean.type, [token, bytes]);
+    } finally {
+      bytes.release();
+    }
+  }
+
+  void stopVideo() {
+    final cls = _codec, token = _videoToken;
+    if (cls != null && token != null) cls.staticMethodId('reset', '(Ljava/lang/String;)V').call(cls, jni.jvoid.type, [token]);
+  }
 
   void disconnect(String reason) {
+    stopVideo();
     _disconnected = reason;
     _viewer?.close();
     _input?.add('assist-ended $reason');
@@ -37,13 +57,22 @@ class GkmeEditor {
     required bool live,
     Map<String, Object>? presentation,
     void Function(int)? previewMode,
+    void Function(String)? previewPreference,
+    Map<String, Object?> Function()? previewStats,
     void Function(bool)? previewVisibility,
     int Function()? frameRevision,
+    void Function(bool)? videoDemand,
+    void Function()? videoError,
+    (int, int)? Function()? videoSize,
     String? windowsExecutable,
   }) async {
     _nativeInput = nativeInput;
     final random = Random.secure();
     final token = base64UrlEncode(List.generate(24, (_) => random.nextInt(256)));
+    if (live && presentation?['screen'] == true && Platform.isAndroid) {
+      _codec = jni.JClass.forName('org/localsend/localsend_app/AvcSurface');
+      _videoToken = token.toJString();
+    }
     final preparation = _switching.then((_) async {
       if (_closed) return;
       await _active?.close();
@@ -89,7 +118,15 @@ class GkmeEditor {
               return;
             }
             _viewer?.close();
-            _viewer = RfbBridge(ws, frame: frame, revision: frameRevision ?? () => 0, nativeInput: () => _nativeInput, send: send);
+            _viewer = RfbBridge(
+              ws,
+              frame: frame,
+              revision: frameRevision ?? () => 0,
+              nativeInput: () => _nativeInput,
+              send: send,
+              frameNotifications: true,
+              videoSize: videoSize,
+            );
             return;
           }
           if (path == 'input' && request.headers.value('origin') == origin && WebSocketTransformer.isUpgradeRequest(request)) {
@@ -105,7 +142,19 @@ class GkmeEditor {
             if (_nativeInput) ws.add('windows-input');
             ws.listen(
               (msg) {
-                if (_closed || _disconnected != null || !identical(ws, _input) || msg is! String || msg.length > 48) return;
+                if (_closed || _disconnected != null || !identical(ws, _input) || msg is! String || (msg.length > 48 && !(msg.startsWith('text ') && msg.length <= 2740))) return;
+                if (_codec != null && msg == 'avc-error') {
+                  videoError?.call();
+                  return;
+                }
+                if (_codec != null && (msg == 'avc-view 1' || msg == 'avc-view 0')) {
+                  videoDemand?.call(msg.endsWith('1'));
+                  return;
+                }
+                if (live && const {'quality responsive', 'quality balanced', 'quality detailed'}.contains(msg)) {
+                  previewPreference?.call(msg.substring(8));
+                  return;
+                }
                 if (live && msg.startsWith('preview-mode ')) {
                   final value = int.tryParse(msg.substring(13));
                   if ([0, 30, 60].contains(value)) previewMode?.call(value!);
@@ -128,7 +177,10 @@ class GkmeEditor {
               },
               onError: (Object _) {},
               onDone: () {
-                previewVisibility?.call(true);
+                if (identical(ws, _input) && !_closed) {
+                  videoDemand?.call(false);
+                  previewVisibility?.call(true);
+                }
                 if (_nativeInput && identical(ws, _input)) send('release-input');
               },
             );
@@ -140,6 +192,9 @@ class GkmeEditor {
           if (path == 'view-options' && presentation != null) {
             res.headers.contentType = ContentType.json;
             res.write(jsonEncode(presentation));
+          } else if (path == 'view-stats' && live && _disconnected == null && previewStats != null) {
+            res.headers.contentType = ContentType.json;
+            res.write(jsonEncode(previewStats()));
           } else if (path == 'frame') {
             final data = frame();
             final revision = frameRevision?.call();
@@ -210,6 +265,11 @@ class GkmeEditor {
 
   Future<void> close() {
     if (_closed) return _shutdown;
+    stopVideo();
+    _codec?.release();
+    _videoToken?.release();
+    _codec = null;
+    _videoToken = null;
     _closed = true;
     _viewer?.close();
     _input?.close();
@@ -220,6 +280,15 @@ class GkmeEditor {
 }
 
 bool validNativeInput(String value) {
+  if (value.startsWith('text ')) {
+    if (value.length > 2740) return false;
+    try {
+      final text = utf8.decode(base64.decode(value.substring(5)));
+      return text.isNotEmpty && text.length <= 512 && !RegExp(r'[\x00-\x1f\x7f]').hasMatch(text);
+    } on FormatException {
+      return false;
+    }
+  }
   if (value == 'release-input') return true;
   final pointer = RegExp(r'^pointer (10000|[0-9]{1,4}) (10000|[0-9]{1,4}) ([0-9]{1,3})$').firstMatch(value);
   if (pointer != null) return int.parse(pointer[3]!) <= 127;

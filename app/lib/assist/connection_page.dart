@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/assist/assist_page.dart';
 import 'package:localsend_app/assist/group_page.dart';
+import 'package:localsend_app/assist/native_gamepad.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/web_helper/mailbox.dart';
 import 'package:localsend_isolates/model/device.dart';
@@ -118,7 +119,8 @@ class _ConnectionState extends State<AssistConnectionPage> {
       builder: (context) => Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: !Platform.isAndroid && !widget.embedded,
-          title: const Text('GKME · 连接'),
+          title: const Text('远程协助'),
+          actions: [if (Platform.isAndroid || Platform.isWindows) const NativeGamepadButton()],
           backgroundColor: const Color(0xff1d1d1d),
         ),
         body: SafeArea(

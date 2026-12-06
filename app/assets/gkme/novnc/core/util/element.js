@@ -12,11 +12,12 @@
 
 export function clientToElement(x, y, elem) {
     const bounds = elem.getBoundingClientRect();
-    // YanYi: the canvas may be visually rotated inside the remote viewport.
+    // YanYi: undo the outer view transform before noVNC applies framebuffer scale.
     const turns = Number(elem.dataset.yanyiTurns || 0);
-    if (turns) {
-        let dx = x - bounds.left - bounds.width / 2;
-        let dy = y - bounds.top - bounds.height / 2;
+    const zoom = Number(elem.dataset.yanyiZoom || 1);
+    if (turns || zoom !== 1) {
+        let dx = (x - bounds.left - bounds.width / 2) / zoom;
+        let dy = (y - bounds.top - bounds.height / 2) / zoom;
         for (let i = 0; i < turns; i++) [dx, dy] = [dy, -dx];
         return {
             x: Math.max(0, Math.min(elem.clientWidth - 1, dx + elem.clientWidth / 2)),

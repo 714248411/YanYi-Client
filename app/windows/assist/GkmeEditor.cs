@@ -5,6 +5,15 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 class GkmeEditor {
+    sealed class EditorForm : Form {
+        public EditorForm() {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = Screen.FromPoint(Cursor.Position).Bounds;
+            MaximizedBounds = Bounds;
+            WindowState = FormWindowState.Maximized;
+        }
+    }
     static void Report(Exception error) {
         try {
             var folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"logs");
@@ -13,16 +22,18 @@ class GkmeEditor {
         } catch { }
     }
     [STAThread] static int Main(string[] args) {
+        int ownerId;
+        if (args.Length == 2 && args[0] == "--native-gamepad" && int.TryParse(args[1], out ownerId)) {
+            try { return NativeGamepad.Open(ownerId); }
+            catch (Exception error) { Report(error); return 4; }
+        }
         Uri url;
         if(args.Length!=1 || !Uri.TryCreate(args[0],UriKind.Absolute,out url) ||
            url.Scheme!="http" || url.Host!="127.0.0.1" || url.Port!=39276)return 2;
         Application.EnableVisualStyles();
-        using(var form=new Form()) using(var web=new WebView2()) {
-            form.Text="言易 · 远程协助与 GKME";form.Width=1050;form.Height=680;
+        using(var form=new EditorForm()) using(var web=new WebView2()) {
+            form.Text="言易 · 远程协助与 GKME";
             web.Dock=DockStyle.Fill;form.Controls.Add(web);
-            var toolbar=new ToolStrip { GripStyle=ToolStripGripStyle.Hidden, Dock=DockStyle.Top };
-            toolbar.Items.Add("返回言易",null,(s,e)=>form.Close());
-            form.Controls.Add(toolbar);
             int result=0;
             form.Shown+=async (s,e)=>{
                 try {
@@ -30,6 +41,10 @@ class GkmeEditor {
                     await web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null,profile));
                     web.CoreWebView2.NewWindowRequested+=(o,a)=>a.Handled=true;
                     web.CoreWebView2.NavigationStarting+=(o,a)=>{if(a.Uri!=url.AbsoluteUri)a.Cancel=true;};
+                    web.CoreWebView2.WebMessageReceived+=(o,a)=>{
+                        if(a.Source!=url.AbsoluteUri)return;
+                        try {if(a.TryGetWebMessageAsString()=="return-to-yanyi")form.Close();} catch(ArgumentException) { }
+                    };
                     web.Source=url;
                 } catch(Exception error) {
                     result=1;
@@ -38,7 +53,9 @@ class GkmeEditor {
                     var message=new TextBox { Multiline=true, ReadOnly=true, Dock=DockStyle.Fill,
                         Text="GKME 界面启动失败，请返回言易后重试。"+Environment.NewLine+error.Message,
                         ScrollBars=ScrollBars.Vertical };
-                    form.Controls.Add(message);message.BringToFront();toolbar.BringToFront();
+                    form.Controls.Add(message);message.BringToFront();
+                    var back=new Button {Text="返回言易",Dock=DockStyle.Bottom,Height=48};
+                    back.Click+=(o,a)=>form.Close();form.Controls.Add(back);back.BringToFront();
                 }
             };
             Application.Run(form);

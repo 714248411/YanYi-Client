@@ -1,17 +1,77 @@
+import {bindEdgeWheel} from './edge-wheel.js';
+import {bindPointerModes} from './pointer-modes.js';
 import RFB from '../novnc/core/rfb.js';
 import {createFpsDock} from './fps-dock.js';
+import {createRemoteControls} from './remote-controls.js';
+import {createRemoteKeyboard} from './remote-keyboard.js';
+import {bindAvcSurface} from './avc-surface.js';
+import {createVirtualTrackpad} from './virtual-trackpad.js';
 
 const opts = await (await fetch('view-options')).json();
 const viewport = document.getElementById('viewport'), remote = document.getElementById('remote');
 const settings = document.getElementById('settings'), pad = document.getElementById('pad');
 const message = document.getElementById('message'), connection = document.getElementById('connection');
-const rate = document.querySelector('select'), meter = document.querySelector('output');
+const displayOptions = document.getElementById('display-options');
+const rate = displayOptions.elements.namedItem('rate'), preference = displayOptions.elements.namedItem('quality');
+const quality = document.getElementById('quality-options');
+const railCodec = document.getElementById('rail-codec'), statsClose = document.getElementById('stats-close');
 const split = document.getElementById('split'), closePad = document.getElementById('pad-close');
 const open = document.getElementById('settings-open');
-let turns = opts.turns || 0, editing = false, ended = false, rfb, count = 0, dock;
+const keyboardPanel = document.getElementById('keyboard');
+const keyboardButtons = [...document.querySelectorAll('[data-keyboard]')];
+const statsOpen = document.getElementById('stats-open'), stats = document.getElementById('stats');
+const restoreTools = document.getElementById('restore-tools'), immersive = document.getElementById('immersive');
+
+let videoSurface, videoTimer, trackpad, lastSample, sampling = false, lastPaintTime = performance.now();
+let displayFps = null, jpegDisplayed = false;
+preference.value = opts.preference || 'balanced';
+displayOptions.hidden = !opts.screen;
+displayOptions.onchange = event => {
+    if (event.target.name === 'rate') { preview(); return; }
+    const ws = pad.contentWindow.gkme?.conn.ws;
+    if (!ended && ws?.readyState === 1) ws.send('quality ' + preference.value);
+    else preference.value = lastSample?.preference || opts.preference || 'balanced';
+};
+async function sampleStats() {
+    if (sampling || ended || document.hidden || (stats.hidden && keyboardPanel.hidden && !document.body.classList.contains('tools-visible'))) return;
+    sampling = true;
+    try {
+        const response = await fetch('view-stats', {cache: 'no-store'});
+        if (!response.ok) throw new Error('view-stats unavailable');
+        const sample = await response.json();
+        if (ended) return;
+        keyboard.allowText(sample.unicodeText === true);
+        quality.disabled = !opts.screen || !sample.adaptive;
+        const elapsed = sample.timeMs - lastSample?.timeMs;
+        const frames = sample.frames - lastSample?.frames, bytes = sample.bytes - lastSample?.bytes;
+        const valid = elapsed >= 300 && elapsed <= 3500 && frames >= 0 && bytes >= 0;
+        document.getElementById('stats-receive').textContent = valid ? Math.round(frames * 1000 / elapsed) + ' FPS' : '—';
+        document.getElementById('stats-stream').textContent = valid ? (bytes * 8 / elapsed / 1000).toFixed(2) + ' Mbps' : '—';
+        document.getElementById('stats-input').textContent = sample.inputAckMs == null ? '—' : sample.inputAckMs + ' ms';
+        lastSample = sample;
+        if (!stats.hidden) updateStats();
+    } catch {
+        quality.disabled = true;
+        clearSamples();
+        if (!stats.hidden) updateStats();
+    }
+    finally { sampling = false; }
+}
+let editing = false, ended = false, rfb, count = 0, dock, controls;
+const pointerModes = bindPointerModes(mode => {
+    controls?.setMode(mode);
+    trackpad?.setActive(mode === 'mouse');
+});
 let sentMode, sentVisible;
 rate.value = String(opts.fps ?? 30); split.checked = opts.split ?? true;
 pad.src = 'gamepad.html';
+function sendNative(command) {
+    const ws = pad.contentWindow.gkme?.conn.ws;
+    if (!ended && pad.contentWindow.gkme?.conn.connected && ws?.readyState === 1 && ws.yanyiNative) { ws.send(command); return true; }
+    return false;
+}
+const keyboard = createRemoteKeyboard(sendNative);
+const wheel = bindEdgeWheel(document.getElementById('edge-wheel'), sendNative);
 
 function preview() {
     const ws = pad.contentWindow.gkme?.conn.ws;
@@ -19,69 +79,253 @@ function preview() {
     const visible = opts.screen && !viewport.hidden && !document.hidden;
     if (sentMode !== rate.value) { ws.send('preview-mode ' + rate.value); sentMode = rate.value; }
     if (sentVisible !== visible) { ws.send('preview-visible ' + Number(visible)); sentVisible = visible; }
+    videoSurface?.update(visible, ws);
     if (rfb) rfb.viewOnly = !visible;
     dock?.visible(visible);
 }
 function size() {
-    const w = viewport.clientWidth, h = viewport.clientHeight, odd = turns % 2;
-    remote.style.width = (odd ? h : w) + 'px'; remote.style.height = (odd ? w : h) + 'px';
-    remote.style.transform = `translate(-50%,-50%) rotate(${turns * 90}deg)`;
-    const canvas = remote.querySelector('canvas');
-    if (canvas) canvas.dataset.yanyiTurns = String(turns);
+    controls?.resize();
 }
 function layout() {
     settings.classList.toggle('editing', editing);
+    document.body.classList.toggle('gkme-open', editing);
+    document.body.classList.toggle('gkme-split', editing && split.checked && opts.screen);
+    document.getElementById('panel-title').textContent = editing ? '游戏按键' : '远控工具';
+    document.getElementById('gkme-tabs').hidden = !editing;
+    document.getElementById('quick-gkme').setAttribute('aria-pressed', String(editing));
+    wheel.enable(!!opts.screen && !editing && keyboardPanel.hidden && !ended && !!pad.contentWindow.gkme?.conn.ws?.yanyiNative);
     viewport.hidden = !opts.screen || (editing && !split.checked);
     document.body.classList.toggle('pad-only', viewport.hidden);
+    if ((viewport.hidden || editing) && trackpad?.active) pointerModes.closeMouse();
     pad.hidden = !editing; closePad.hidden = !editing || !opts.screen;
     size(); preview();
 }
-function showSettings() { settings.classList.remove('mobile-closed'); open.hidden = true; }
+function showSettings() {
+    setStats(false);
+    settings.classList.remove('mobile-closed');
+    document.body.classList.toggle('tools-visible', !editing);
+    open.setAttribute('aria-expanded', String(!editing));
+    sampleStats();
+}
+function hideSettings() {
+    settings.classList.add('mobile-closed');
+    document.body.classList.remove('tools-visible');
+    open.setAttribute('aria-expanded', 'false');
+}
+function setStats(visible) {
+    stats.hidden = !visible;
+    statsOpen.setAttribute('aria-expanded', String(visible));
+    if (visible) {
+        if (opts.screen && !editing && !settings.classList.contains('mobile-closed')) hideSettings();
+        updateStats();
+        sampleStats();
+        statsClose.focus({preventScroll: true});
+    }
+}
+function clearSamples() {
+    lastSample = null;
+    for (const id of ['stats-stream','stats-receive','stats-input']) document.getElementById(id).textContent = '—';
+}
+function shownCodec() {
+    if (ended || !opts.screen || viewport.hidden || message.hidden === false) return '';
+    if (videoSurface?.active) return 'H.264';
+    return jpegDisplayed ? 'JPEG' : '';
+}
+function updateCodecLabel() {
+    const text = ended ? '已断开' : shownCodec() || '信息';
+    if (railCodec.textContent !== text) {
+        railCodec.textContent = text;
+        statsOpen.setAttribute('aria-label', '连接信息，' + text);
+    }
+}
+function updateStats() {
+    const canvas = remote.querySelector('canvas'), codec = shownCodec();
+    document.getElementById('stats-session').textContent = connection.textContent;
+    for (const id of ['codec-row','size-row','fps-row','receive-row','stream-row']) document.getElementById(id).hidden = !opts.screen;
+    document.getElementById('stats-codec').textContent = codec === 'H.264' ? 'H.264 硬解' : codec === 'JPEG'
+        ? (lastSample?.avcFailed ? 'JPEG · 已回退' : 'JPEG') : ended ? '已停止' : viewport.hidden ? '已暂停' : '等待画面';
+    document.getElementById('stats-size').textContent = codec ? canvas.width + ' × ' + canvas.height : '—';
+    document.getElementById('stats-fps').textContent = codec && displayFps != null ? displayFps + ' FPS' : '—';
+    document.getElementById('codec-names').hidden = codec !== 'H.264';
+    if (codec === 'H.264') {
+        document.getElementById('stats-encoder').textContent = lastSample?.encoder || '—';
+        document.getElementById('stats-decoder').textContent = videoSurface.decoder || '—';
+    }
+}
+function showKeyboard(visible) {
+    if (!visible) { keyboard.release(); document.getElementById('ime-text').blur(); }
+    keyboardPanel.hidden = !visible;
+    keyboardButtons.forEach(b => b.setAttribute('aria-pressed', String(visible)));
+    document.body.classList.toggle('keyboard-visible', visible);
+    if (visible) {
+        setStats(false); sampleStats();
+        if (!document.getElementById('ime-pane').hidden) document.getElementById('ime-text').focus();
+    }
+    keyboardButtons.forEach(b => b.setAttribute('aria-expanded', String(visible)));
+}
 function showGkme(page) {
     const app = pad.contentWindow.gkme;
     if (!app || ended) return;
-    editing = true; showSettings(); layout();
+    showKeyboard(false); editing = true; showSettings(); layout();
     if (page === 'layout') app.enterEditMode();
     else if (page === 'macros') { app.openSettings(); app._selectCategory('macros'); }
     else if (page === 'settings') app.openSettings();
     else app.closeSettings();
 }
 document.querySelectorAll('[data-gkme]').forEach(button => button.onclick = () => showGkme(button.dataset.gkme));
-closePad.onclick = () => { editing = false; layout(); };
-split.onchange = layout; rate.onchange = preview;
-document.getElementById('rotate').onclick = () => { turns = (turns + 1) % 4; size(); };
-document.getElementById('settings-close').onclick = () => { editing = false; layout(); settings.classList.add('mobile-closed'); open.hidden = false; };
-open.onclick = showSettings;
+closePad.onclick = () => { editing = false; layout(); hideSettings(); };
+document.getElementById('quick-gkme').onclick = () => {
+    if (editing) closePad.click(); else showGkme('pad');
+};
+split.onchange = layout;
+function closeSettings() {
+    if (!opts.screen) {
+        if (editing) { editing = false; layout(); showSettings(); }
+        else showGkme('pad');
+        return;
+    }
+    editing = false;
+    layout();
+    hideSettings();
+}
+document.getElementById('settings-close').onclick = closeSettings;
+open.onclick = () => {
+    if (!keyboardPanel.hidden) showKeyboard(false);
+    if (editing) { editing = false; layout(); showSettings(); }
+    else if (settings.classList.contains('mobile-closed')) showSettings();
+    else closeSettings();
+};
+function toggleKeyboard() {
+    showKeyboard(keyboardPanel.hidden);
+}
+keyboardButtons.forEach(b => b.onclick = toggleKeyboard);
+document.getElementById('keyboard-close').onclick = toggleKeyboard;
+statsOpen.onclick = () => setStats(stats.hidden);
+statsClose.onclick = () => { setStats(false); statsOpen.focus({preventScroll: true}); };
+function setImmersive(enabled) {
+    if (trackpad?.active) pointerModes.closeMouse();
+    showKeyboard(false);
+    editing = false;
+    hideSettings();
+    setStats(false);
+    document.body.classList.toggle('immersive', enabled);
+    restoreTools.hidden = !enabled;
+    layout();
+    (enabled ? restoreTools : immersive).focus({preventScroll: true});
+}
+immersive.hidden = !opts.screen;
+immersive.onclick = () => setImmersive(true);
+restoreTools.onclick = () => setImmersive(false);
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !keyboardPanel.hidden && !event.isComposing) {
+        event.preventDefault(); event.stopImmediatePropagation(); showKeyboard(false);
+        return;
+    }
+    if (event.key === 'Escape' && !stats.hidden) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        statsClose.click();
+        return;
+    }
+    if (event.key === 'Escape' && !restoreTools.hidden) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setImmersive(false);
+    }
+}, true);
+const nativeReturn = document.getElementById('return-yanyi');
+if (opts.mobile) {
+    nativeReturn.hidden = false;
+    nativeReturn.onclick = () => { location.search = '?action=return-to-yanyi'; };
+} else if (window.chrome?.webview) {
+    nativeReturn.hidden = false;
+    nativeReturn.onclick = () => window.chrome.webview.postMessage('return-to-yanyi');
+}
 new ResizeObserver(size).observe(viewport);
 document.addEventListener('visibilitychange', preview);
 if (opts.mobile) {
-    dock = createFpsDock(rate, preview);
-    settings.classList.add('mobile-closed'); open.hidden = false;
+    dock = createFpsDock(rate, preview, viewport);
 }
+hideSettings();
 if (opts.screen) {
     const url = new URL('remote', location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     rfb = new RFB(remote, url.href);
     rfb.scaleViewport = true; rfb.resizeSession = false; rfb.showDotCursor = true; rfb.background = '#111';
-    rfb.addEventListener('connect', () => { connection.textContent = '已连接 · 等待画面'; size(); });
+    controls = createRemoteControls(viewport, remote, rfb, opts.turns || 0, pointerModes.afterRightClick);
+    trackpad = createVirtualTrackpad(viewport, remote, rfb, pointerModes.closeMouse);
+    rfb.addEventListener('connect', () => {
+        if (opts.mobile && window.YanYiVideo) {
+            videoSurface = bindAvcSurface(viewport, remote, frames => {
+                jpegDisplayed = false;
+                count += frames;
+                message.hidden = true;
+                connection.textContent = '已连接 · 远程画面';
+            });
+            videoTimer = setInterval(preview, 120);
+        }
+        connection.textContent = '已连接 · 等待画面';
+        statsOpen.classList.add('connected');
+        size();
+    });
     rfb.addEventListener('disconnect', () => {
-        ended = true; connection.textContent = '连接已断开';
+        clearInterval(videoTimer); videoSurface?.close();
+        wheel.enable(false); keyboard.release(); controls.close(); ended = true; connection.textContent = '连接已断开';
         message.hidden = false; message.textContent = '远端已断开，请返回言易重新发起协助。';
+        statsOpen.classList.remove('connected');
+        pointerModes.enable(false);
+        quality.disabled = document.getElementById('rate-options').disabled = true;
+        clearSamples();
+        updateCodecLabel();
+        if (!stats.hidden) updateStats();
+        if (!restoreTools.hidden) setImmersive(false);
+        immersive.disabled = true;
         document.querySelectorAll('[data-gkme]').forEach(b => b.disabled = true);
+        keyboardButtons.forEach(b => b.disabled = true);
+        keyboardPanel.querySelectorAll('button').forEach(b => b.disabled = true);
         dock?.visible(false);
     });
-    // The pinned noVNC Display hook counts frames actually submitted for painting.
-    const flip = rfb._display.flip.bind(rfb._display);
-    rfb._display.flip = (...args) => {
-        flip(...args); count++; message.hidden = true;
-        connection.textContent = '已连接 · 远程画面';
+    // Tight JPEG draws each decoded image once. A canvas resize or an enqueued
+    // flip can occur with no image and must not light up the codec indicator.
+    const drawImage = rfb._display.drawImage.bind(rfb._display);
+    rfb._display.drawImage = (...args) => {
+        drawImage(...args);
+        if (ended || videoSurface?.active) return;
+        jpegDisplayed = true;
+        count++; message.hidden = true;
+        if (connection.textContent !== '已连接 · 远程画面') connection.textContent = '已连接 · 远程画面';
     };
-} else { connection.textContent = '已连接 · 仅控制'; editing = true; showSettings(); }
+} else {
+    connection.textContent = '仅控制 · 正在连接'; editing = true; showSettings();
+    document.getElementById('rotate').disabled = true;
+    document.getElementById('rate-options').disabled = true;
+    document.getElementById('split-choice').hidden = true;
+    document.querySelectorAll('#zoom-bar button').forEach(b => b.disabled = true);
+}
 layout();
 const timer = setInterval(() => {
     const app = pad.contentWindow.gkme;
-    if (app && !ended) document.querySelectorAll('[data-gkme]').forEach(b => b.disabled = false);
+    if (app && !ended) {
+        document.querySelectorAll('[data-gkme]').forEach(b => b.disabled = false);
+        const native = app.conn.connected && app.conn.ws?.yanyiNative === true && app.conn.ws.readyState === 1;
+        keyboardButtons.forEach(b => b.disabled = !native);
+        wheel.enable(native && !!opts.screen && !editing && keyboardPanel.hidden && !document.body.classList.contains('immersive'));
+        controls?.capabilities(native);
+        pointerModes.enable(native && !!opts.screen);
+        if (!native && trackpad?.active) pointerModes.closeMouse();
+        if (!native && !keyboardPanel.hidden) toggleKeyboard();
+        if (!opts.screen) {
+            const connected = app.conn.ws?.readyState === 1 && app.conn.connected;
+            connection.textContent = connected ? '已连接 · 仅控制' : '仅控制 · 未连接';
+            statsOpen.classList.toggle('connected', !!connected);
+        }
+    }
     preview();
-    meter.textContent = opts.screen ? `显示 ${count} 帧/秒 · 按键优先` : '不共享屏幕';
-    dock?.update(count); count = 0;
+    const now = performance.now(), fps = Math.round(count * 1000 / Math.max(1, now - lastPaintTime));
+    lastPaintTime = now;
+    displayFps = fps;
+    updateCodecLabel();
+    sampleStats();
+    if (!stats.hidden) updateStats();
+    dock?.update(fps); count = 0;
 }, 1000);
-window.addEventListener('pagehide', () => { clearInterval(timer); rfb?.disconnect(); });
+window.addEventListener('pagehide', () => { clearInterval(videoTimer); videoSurface?.close(); keyboard.release(); controls?.close(); clearInterval(timer); rfb?.disconnect(); });

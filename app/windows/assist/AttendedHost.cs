@@ -27,13 +27,15 @@ class AttendedHost {
         if(hid>=39 && hid<=57)return common[hid-39];
         int[] nav={44,145,19,45,36,33,46,35,34,39,37,40,38};
         if(hid>=70 && hid<=82)return nav[hid-70];
+        int[] keypad={144,111,106,109,107,13,97,98,99,100,101,102,103,104,105,96,110};
+        if(hid>=83 && hid<=99)return keypad[hid-83];
         int[] modifiers={162,160,164,91,163,161,165,92};
         return hid>=224 && hid<=231 ? modifiers[hid-224] : 0;
     }
     static void Key(int hid,bool down) {
         int vk=VirtualKey(hid);
         if(vk==0 || !(down?heldKeys.Add(hid):heldKeys.Remove(hid)))return;
-        uint extended=(hid>=73 && hid<=82)||hid==228||hid==230?1u:0u;
+        uint extended=(hid>=73 && hid<=82)||hid==84||hid==88||hid==228||hid==230?1u:0u;
         keybd_event((byte)vk,0,extended|(down?0u:2u),UIntPtr.Zero);
     }
     static void Mouse(int bit,bool down) {
@@ -50,6 +52,7 @@ class AttendedHost {
     }
     static bool HandleInput(string line) {
         if(line=="release-input"){ReleaseInput();return true;}
+        if(line.StartsWith("text ") && line.Length<=2740) return YanYiText.FromBase64(line.Substring(5));
         string[] p=line.Split(' ');
         if(p.Length==4 && p[0]=="pointer") {
             int x,y,mask;
@@ -93,24 +96,52 @@ class AttendedHost {
                          bounds.Top + (int)((bounds.Height - 1) * b / 10000L));
     }
     sealed class ScreenEncoder : IDisposable {
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
+        [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int mode);
+        [DllImport("gdi32.dll")] static extern bool SetBrushOrgEx(IntPtr dc, int x, int y, IntPtr old);
+        [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dst,int x,int y,int w,int h,IntPtr src,int sx,int sy,int sw,int sh,uint rop);
         Bitmap raw,small;
         Graphics source,target;
         readonly MemoryStream bytes=new MemoryStream(128*1024);
         readonly ImageCodecInfo jpeg=Array.Find(ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg");
-        public string Encode(Rectangle bounds,int edge,int quality) {
+        bool CaptureScaled(Rectangle bounds, int w, int h, int quality) {
+            IntPtr desktop = GetDC(IntPtr.Zero);
+            if (desktop == IntPtr.Zero) return false;
+            try {
+                IntPtr dst = target.GetHdc();
+                try {
+                    SetStretchBltMode(dst, quality >= 65 ? 4 : 3);
+                    if (quality >= 65) SetBrushOrgEx(dst, 0, 0, IntPtr.Zero);
+                    return StretchBlt(dst, 0, 0, w, h, desktop, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x40CC0020);
+                } finally { target.ReleaseHdc(dst); }
+            } finally { ReleaseDC(IntPtr.Zero, desktop); }
+        }
+        public Bitmap Capture(Rectangle bounds,int edge,int quality,bool even) {
             double scale=Math.Min(1,edge/(double)Math.Max(bounds.Width,bounds.Height));
             int w=Math.Max(1,(int)(bounds.Width*scale)),h=Math.Max(1,(int)(bounds.Height*scale));
-            if(raw==null || raw.Size!=bounds.Size) {
-                if(source!=null)source.Dispose();if(raw!=null)raw.Dispose();
-                raw=new Bitmap(bounds.Width,bounds.Height);source=Graphics.FromImage(raw);
-            }
+            if(even) {w=Math.Max(2,w&~1);h=Math.Max(2,h&~1);}
             if(small==null || small.Width!=w || small.Height!=h) {
                 if(target!=null)target.Dispose();if(small!=null)small.Dispose();
                 small=new Bitmap(w,h);target=Graphics.FromImage(small);
-                target.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                target.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             }
-            source.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size);
-            target.DrawImage(raw,new Rectangle(0,0,w,h));
+            if (w == bounds.Width && h == bounds.Height) {
+                target.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+            } else if (!CaptureScaled(bounds, w, h, quality)) {
+                if (raw == null || raw.Size != bounds.Size) {
+                    if (source != null) source.Dispose();
+                    if (raw != null) raw.Dispose();
+                    raw = new Bitmap(bounds.Width, bounds.Height);
+                    source = Graphics.FromImage(raw);
+                }
+                source.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size);
+                target.DrawImage(raw,new Rectangle(0,0,w,h));
+            }
+            return small;
+        }
+        public string Encode(Rectangle bounds,int edge,int quality) {
+            Capture(bounds,edge,quality,false);
             bytes.SetLength(0);
             using(EncoderParameters parameters=new EncoderParameters(1)) {
                 parameters.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);
@@ -122,6 +153,78 @@ class AttendedHost {
             if(source!=null)source.Dispose();if(target!=null)target.Dispose();
             if(raw!=null)raw.Dispose();if(small!=null)small.Dispose();bytes.Dispose();
         }
+    }
+    [DllImport("AvcEncoder.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern IntPtr avc_open(int w,int h,int fps,int bitrate,StringBuilder name,int chars);
+    [DllImport("AvcEncoder.dll")] static extern int avc_encode(IntPtr encoder,IntPtr pixels,int stride,[Out] byte[] output,int capacity);
+    [DllImport("AvcEncoder.dll")] static extern void avc_close(IntPtr encoder);
+    static readonly object videoLock=new object();
+    static int videoGeneration, credits;
+    static bool videoRunning;
+    static void VideoCommand(string cmd) {
+        lock(videoLock) {
+            if(cmd=="avc-stop") { videoGeneration++; videoRunning=false; credits=0; }
+            else if(cmd=="avc-credit") { if(videoRunning && credits<2)credits++; }
+            else if(!videoRunning) {
+                int gen=++videoGeneration; videoRunning=true; credits=2;
+                new Thread(()=>VideoLoop(gen)){IsBackground=true}.Start();
+            }
+            Monitor.PulseAll(videoLock);
+        }
+    }
+    // Stdout is a dedicated binary pipe. The authenticated control connection stays responsive.
+    static readonly object outputLock=new object();
+    static void VideoLoop(int generation) {
+        IntPtr encoder=IntPtr.Zero;
+        try {
+            using(var capture=new ScreenEncoder()) {
+                Stream output=Console.OpenStandardOutput();
+                byte[] encoded=new byte[2000000], label=null;
+                int width=0,height=0,speed=0,quality=0,empty=0;
+                long next=0;
+                while(active) {
+                    lock(videoLock) {
+                        while(active && generation==videoGeneration && credits==0)Monitor.Wait(videoLock,250);
+                        if(!active || generation!=videoGeneration)return;
+                    }
+                    int fps=Math.Min(previewFps,60),q=previewQuality;
+                    int delay=(int)(next-captureClock.ElapsedMilliseconds);
+                    if(delay>0)Thread.Sleep(delay);
+                    next=captureClock.ElapsedMilliseconds+1000/fps;
+                    var bitmap=capture.Capture(Screen.PrimaryScreen.Bounds,previewEdge,q,true);
+                    if(bitmap.Width!=width || bitmap.Height!=height || speed!=fps || quality!=q) {
+                        if(encoder!=IntPtr.Zero){avc_close(encoder);encoder=IntPtr.Zero;}
+                        width=bitmap.Width;height=bitmap.Height;speed=fps;quality=q;empty=0;
+                        var name=new StringBuilder(120);
+                        int bitrate=(int)Math.Max(450000,Math.Min(22000000,(long)width*height*fps*q/350));
+                        encoder=avc_open(width,height,fps,bitrate,name,name.Capacity);
+                        if(encoder==IntPtr.Zero)throw new IOException("Hardware encoder unavailable");
+                        label=Encoding.UTF8.GetBytes(name.ToString());
+                        if(label.Length>240)label=Encoding.UTF8.GetBytes("Hardware MFT");
+                    }
+                    var pixels=bitmap.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                    int n;
+                    try { n=avc_encode(encoder,pixels.Scan0,pixels.Stride,encoded,encoded.Length); }
+                    finally { bitmap.UnlockBits(pixels); }
+                    if(n<0 || (n==0 && ++empty>fps*2))throw new IOException("No encoder output");
+                    if(n==0)continue;
+                    empty=0;
+                    int total=9+label.Length+n;
+                    byte[] header={(byte)(total>>24),(byte)(total>>16),(byte)(total>>8),(byte)total,
+                        89,65,86,49,(byte)(width>>8),(byte)width,(byte)(height>>8),(byte)height,(byte)label.Length};
+                    lock(outputLock) {
+                        lock(videoLock) {if(!active || generation!=videoGeneration)return; credits--;}
+                        output.Write(header,0,header.Length);output.Write(label,0,label.Length);
+                        output.Write(encoded,0,n);output.Flush();
+                    }
+                }
+            }
+        } catch(Exception) {
+            lock(outputLock) {
+                lock(videoLock) { if(generation!=videoGeneration)return;videoRunning=false; }
+                try {var s=Console.OpenStandardOutput();s.Write(new byte[4],0,4);s.Flush();}catch(IOException){}
+            }
+        } finally { if(encoder!=IntPtr.Zero)avc_close(encoder); }
     }
     static void CaptureLoop() {
         using(ScreenEncoder encoder=new ScreenEncoder()) {
@@ -144,7 +247,7 @@ class AttendedHost {
     static bool ConfigurePreview(string line) {
         string[] p=line.Split(' ');int f,e,q;
         if(p.Length!=4 || p[0]!="preview" || !Int32.TryParse(p[1],out f) || !Int32.TryParse(p[2],out e) || !Int32.TryParse(p[3],out q))return false;
-        if(f<1 || f>240 || e<480 || e>1280 || q<35 || q>80)return false;
+        if(f<1 || f>240 || e<480 || e>1920 || q<35 || q>92)return false;
         previewFps=f;previewEdge=e;previewQuality=q;return true;
     }
     static string Frame() {
@@ -162,6 +265,7 @@ class AttendedHost {
                 Rectangle bounds=Screen.PrimaryScreen.Bounds;
                 string reply="ok";
                 if(line=="frame" && visible) reply=Frame();
+                else if(visible && channel!=null && (line=="avc-start" || line=="avc-credit" || line=="avc-stop"))VideoCommand(line);
                 else if(ConfigurePreview(line)) { }
                 else if(line=="ping" || DispatchInput(line)) { }
                 else {

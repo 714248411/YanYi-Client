@@ -1,0 +1,1923 @@
+diff --git a/android/src/main/AndroidManifest.xml b/android/src/main/AndroidManifest.xml
+index 4b9d930..fab2074 100644
+--- a/android/src/main/AndroidManifest.xml
++++ b/android/src/main/AndroidManifest.xml
+@@ -33,10 +33,11 @@
+     <application
+         android:name=".GkmeApp"
+         android:allowBackup="true"
+-        android:label="@string/app_name"
++        android:label="言易"
++        tools:replace="android:icon,android:label"
+         android:supportsRtl="true"
+         android:theme="@style/Theme.GKME"
+-        android:icon="@mipmap/icon">
++        android:icon="@mipmap/ic_launcher">
+ 
+         <!-- RichTap：声明该共享库后，ROM 允许 app 进程直接访问 RichTap 隐藏 API
+              （android.os.HapticPlayer / DynamicEffect），从而在前台 uid 下下发 HD 震动。 -->
+@@ -46,15 +47,12 @@
+ 
+         <activity
+             android:name=".MainActivity"
+-            android:exported="true"
++            android:label="言易"
++            android:exported="false"
+             android:screenOrientation="userLandscape"
+             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+             android:windowSoftInputMode="adjustResize"
+             tools:ignore="DiscouragedApi">
+-            <intent-filter>
+-                <action android:name="android.intent.action.MAIN" />
+-                <category android:name="android.intent.category.LAUNCHER" />
+-            </intent-filter>
+         </activity>
+ 
+         <service
+diff --git a/android/src/main/java/com/zyz4/gkme/GkViewModel.kt b/android/src/main/java/com/zyz4/gkme/GkViewModel.kt
+index f9df508..509e23b 100644
+--- a/android/src/main/java/com/zyz4/gkme/GkViewModel.kt
++++ b/android/src/main/java/com/zyz4/gkme/GkViewModel.kt
+@@ -519,6 +519,7 @@ class GkViewModel @Inject constructor(
+         val cur = _gamepadState.value.mouseGestureButtons
+         if (next == cur) return
+         _gamepadState.value = _gamepadState.value.copy(mouseGestureButtons = next)
++        if (queueTouchpad && connectionState.value.connected) inputReports.touchpadButtons(next)
+         if (settings.value.connectionMode == ConnectionMode.BLUETOOTH) {
+             viewModelScope.launch {
+                 connectionManager.sendMouseReport(
+@@ -2041,6 +2042,9 @@ class GkViewModel @Inject constructor(
+     private val controllerAccelMapper = AccelSteeringMapper()
+     private var accelMapperKey: String? = null
+ 
++    private val queueTouchpad: Boolean
++        get() = settings.value.connectionMode == ConnectionMode.WIFI || settings.value.connectionMode == ConnectionMode.USB
++
+     fun startServer() {
+         sendJob?.cancel()
+         sendJob = null
+@@ -2059,12 +2063,11 @@ class GkViewModel @Inject constructor(
+             // 与 onMouseGestureButton 维护，避免移动/滚轮包覆盖按住的键。
+             if (source == MouseReportSource.EXTERNAL) {
+                 inputReports.mouse(MouseReport(buttons, dx, dy, wheel, hWheel))
+-            } else _gamepadState.value = _gamepadState.value.copy(
+-                mouseDx = (dx.toInt() + _gamepadState.value.mouseDx.toInt()).coerceIn(-32768, 32767).toShort(),
+-                mouseDy = (dy.toInt() + _gamepadState.value.mouseDy.toInt()).coerceIn(-32768, 32767).toShort(),
+-                mouseWheel = (wheel.toInt() + _gamepadState.value.mouseWheel.toInt()).coerceIn(-32768, 32767).toShort(),
+-                mousePan = (hWheel.toInt() + _gamepadState.value.mousePan.toInt()).coerceIn(-32768, 32767).toShort(),
+-            )
++            } else if (connectionState.value.connected) {
++                // Sensor updates and the send loop both rewrite gamepadState. Keep
++                // relative touchpad deltas until the actual transport drains them.
++                inputReports.touchpadMotion(dx, dy, wheel, hWheel)
++            }
+         }
+         val gyroOn = settings.value.gyroMasterEnabledFor(_physicalControllerConnected.value)
+         if (settings.value.connectionMode == ConnectionMode.WIFI ||
+@@ -2115,6 +2118,7 @@ class GkViewModel @Inject constructor(
+                 val combinedRy = (phoneRStickY.toInt() + physicalRStickY.toInt() + macroRightStickY.toInt()).coerceIn(-32768, 32767).toShort()
+                 val currentState = _gamepadState.value
+                 val input = currentState.copy(
++                    mouseGestureButtons = if (queueTouchpad) 0 else currentState.mouseGestureButtons,
+                     leftStickX = combinedLx,
+                     leftStickY = combinedLy,
+                     rightStickX = combinedRx,
+@@ -2481,6 +2485,7 @@ class GkViewModel @Inject constructor(
+                 applyPhysicalStickMouse()
+                 val currentState = _gamepadState.value
+                 val input = currentState.copy(
++                    mouseGestureButtons = if (queueTouchpad) 0 else currentState.mouseGestureButtons,
+                     leftStickX = combinedLx,
+                     leftStickY = combinedLy,
+                     rightStickX = combinedRx,
+diff --git a/android/src/main/java/com/zyz4/gkme/GkmeApp.kt b/android/src/main/java/com/zyz4/gkme/GkmeApp.kt
+index 720c970..1bc314f 100644
+--- a/android/src/main/java/com/zyz4/gkme/GkmeApp.kt
++++ b/android/src/main/java/com/zyz4/gkme/GkmeApp.kt
+@@ -1,6 +1,6 @@
+ package com.zyz4.gkme
+ 
+-import android.app.Application
++import org.localsend.localsend_app.FastTransferApplication
+ import android.content.Context
+ import com.zyz4.gkme.audio.AudioOutput
+ import com.zyz4.gkme.i18n.AppLocale
+@@ -8,7 +8,7 @@ import com.zyz4.gkme.i18n.AppStrings
+ import dagger.hilt.android.HiltAndroidApp
+ 
+ @HiltAndroidApp
+-class GkmeApp : Application() {
++class GkmeApp : FastTransferApplication() {
+ 
+     override fun attachBaseContext(newBase: Context) {
+         super.attachBaseContext(AppLocale.wrap(newBase))
+diff --git a/android/src/main/java/com/zyz4/gkme/MainActivity.kt b/android/src/main/java/com/zyz4/gkme/MainActivity.kt
+index 689ad86..d1030ee 100644
+--- a/android/src/main/java/com/zyz4/gkme/MainActivity.kt
++++ b/android/src/main/java/com/zyz4/gkme/MainActivity.kt
+@@ -368,6 +368,10 @@ class MainActivity : ComponentActivity() {
+ 
+     private fun startMainContent() {
+         setContentView(R.layout.activity_main)
++        val edgeKeyboard = YanYiKeyboard(this)
++        edgeKeyboard.install()
++        findViewById<Button>(R.id.yanYiConnection).setOnClickListener { showSettings() }
++        findViewById<Button>(R.id.returnToYanYiChat).setOnClickListener { finish() }
+         gamepadLayout = findViewById(R.id.gamepadLayout)
+         findViewById<ExternalInputFrameLayout>(R.id.externalInputRoot).onExternalKeyPreIme = { event ->
+             dispatchJoyConKeyEvent(event) || dispatchExternalKeyboardEvent(event, "pre_ime")
+@@ -396,14 +400,10 @@ class MainActivity : ComponentActivity() {
+             physicalControllerHandler.start()
+             ensureSettingsInflated()
+         }, 500L)
+-        Handler(Looper.getMainLooper()).postDelayed({
+-            if (isFinishing || isDestroyed) return@postDelayed
+-            // 每 3 天通过 GitHub Releases API 静默检查一次更新；失败或已是最新时不打扰用户。
+-            if (!isScreenOff && !floatingController.isActive) maybeCheckForUpdates()
+-        }, AUTO_UPDATE_CHECK_START_DELAY_MS)
+         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+             override fun handleOnBackPressed() {
+                 when {
++                    edgeKeyboard.isOpen -> edgeKeyboard.close()
+                     isScreenOff -> exitScreenOffMode()
+                     macroDetailRoot?.visibility == View.VISIBLE -> hideMacroDetail()
+                     macroRecordingMode -> {
+@@ -426,6 +426,7 @@ class MainActivity : ComponentActivity() {
+                         )
+                     }
+                     inSettings -> hideSettings()
++                    else -> finish()
+                 }
+             }
+         })
+diff --git a/android/src/main/java/com/zyz4/gkme/MainActivityControls.kt b/android/src/main/java/com/zyz4/gkme/MainActivityControls.kt
+index d634987..3063a66 100644
+--- a/android/src/main/java/com/zyz4/gkme/MainActivityControls.kt
++++ b/android/src/main/java/com/zyz4/gkme/MainActivityControls.kt
+@@ -829,7 +829,8 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+     var wasDoubleClickUp = false
+     val density = resources.displayMetrics.density
+     val doubleTapTimeout = Runnable { firstTapTime = 0 }
+-    val slots = arrayOfNulls<TouchPoint>(10)
++    val slots = arrayOfNulls<TouchPoint>(2)
++    val pointerIds = IntArray(slots.size) { -1 }
+ 
+     fun mapPoint(px: Float, py: Float): Pair<Int, Int> {
+         val btnId = tp.tag as? String ?: return 0 to 0
+@@ -864,22 +865,6 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+         return (vx * 1919).toInt().coerceIn(0, 1919) to (vy * 942).toInt().coerceIn(0, 942)
+     }
+ 
+-    fun emptySlot(): Int {
+-        for (i in slots.indices) if (slots[i] == null) return i
+-        return -1
+-    }
+-
+-    fun nearestSlot(x: Int, y: Int): Int {
+-        var best = -1; var bestD = Float.MAX_VALUE
+-        for (i in slots.indices) {
+-            val s = slots[i] ?: continue
+-            val dx = s.x - x; val dy = s.y - y
+-            val d = (dx * dx + dy * dy).toFloat()
+-            if (d < bestD) { bestD = d; best = i }
+-        }
+-        return best
+-    }
+-
+     fun send() {
+         if (isDoubleClick && slots.all { it == null }) {
+             tp.isPressed = false; a.viewModel.onButtonUp(GamepadState.TOUCHPAD_CLICK)
+@@ -905,9 +890,8 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+         val masked = event.action and MotionEvent.ACTION_MASK
+ 
+         if (masked == MotionEvent.ACTION_UP) {
+-            val (sx, sy) = mapPoint(event.getX(0), event.getY(0))
+-            val slot = nearestSlot(sx, sy)
+-            if (slot >= 0) slots[slot] = null
++            slots.fill(null)
++            pointerIds.fill(-1)
+             if (touchpadGyroActivate && touchpadGyroHeld) {
+                 touchpadGyroHeld = false
+                 a.viewModel.onGyroActivateButtonUp()
+@@ -927,6 +911,7 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+         }
+ 
+         if (masked == MotionEvent.ACTION_CANCEL) {
++            pointerIds.fill(-1)
+             slots.fill(null)
+             if (touchpadGyroActivate && touchpadGyroHeld) {
+                 touchpadGyroHeld = false
+@@ -947,9 +932,9 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+         if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN) {
+             val idx = if (masked == MotionEvent.ACTION_DOWN) 0 else event.actionIndex
+             val (sx, sy) = mapPoint(event.getX(idx), event.getY(idx))
+-            var slot = emptySlot()
+-            if (slot < 0) slot = nearestSlot(sx, sy)
+-            if (slot < 0) slot = if (masked == MotionEvent.ACTION_DOWN) 0 else 1
++            val slot = pointerIds.indexOf(-1)
++            if (slot < 0) return@touchpadListenerLabel true
++            pointerIds[slot] = event.getPointerId(idx)
+             if (touchpadGyroActivate && !touchpadGyroHeld) {
+                 touchpadGyroHeld = true
+                 a.viewModel.onGyroActivateButtonDown()
+@@ -989,9 +974,11 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+ 
+         if (masked == MotionEvent.ACTION_POINTER_UP) {
+             val idx = event.actionIndex
+-            val (sx, sy) = mapPoint(event.getX(idx), event.getY(idx))
+-            val slot = nearestSlot(sx, sy)
+-            if (slot >= 0) slots[slot] = null
++            val slot = pointerIds.indexOf(event.getPointerId(idx))
++            if (slot >= 0) {
++                pointerIds[slot] = -1
++                slots[slot] = null
++            }
+             if (slots.all { it == null }) touchpadAlpha(false)
+             send()
+             return@touchpadListenerLabel true
+@@ -1000,9 +987,8 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+         if (masked == MotionEvent.ACTION_MOVE) {
+             for (i in 0 until event.pointerCount) {
+                 val (sx, sy) = mapPoint(event.getX(i), event.getY(i))
+-                val slot = nearestSlot(sx, sy)
+-                if (slot >= 0) slots[slot] = slots[slot]!!.copy(x = sx, y = sy)
+-                else { val e = emptySlot(); if (e >= 0) slots[e] = TouchPoint(id = e, x = sx, y = sy, active = true) }
++                val slot = pointerIds.indexOf(event.getPointerId(i))
++                if (slot >= 0) slots[slot] = slots[slot]?.copy(x = sx, y = sy)
+             }
+             send()
+             return@touchpadListenerLabel true
+@@ -1014,12 +1000,24 @@ internal fun MainActivity.setupTouchpadView(tp: FrameLayout) {
+     // (single-finger move, two-finger scroll, tap = click, etc.) using default
+     // sensitivity / scroll-direction settings.
+     val mouseListener = a.attachMousepadGestures(tp, useConfig = false)
++    val precisionListener = a.attachPrecisionTouchpad(tp)
++    val preferences = a.getSharedPreferences("yanyi_gamepad", android.content.Context.MODE_PRIVATE)
++    var listener = touchpadListener
+     tp.setOnTouchListener { v, event ->
+-        if (a.viewModel.settings.value.connectionMode == com.zyz4.gkme.model.ConnectionMode.BLUETOOTH) {
+-            mouseListener.onTouch(v, event)
+-        } else {
+-            touchpadListener.onTouch(v, event)
++        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
++            val settings = a.viewModel.settings.value
++            listener = when {
++                settings.connectionMode == ConnectionMode.BLUETOOTH -> mouseListener
++                settings.connectionMode == ConnectionMode.LOCAL ||
++                    settings.controlType != com.zyz4.gkme.model.ControlType.CONTROLLER -> touchpadListener
++                else -> when (preferences.getString("touchpad_output", "mouse")) {
++                    "gamepad" -> touchpadListener
++                    "precision" -> precisionListener
++                    else -> mouseListener
++                }
++            }
+         }
++        listener.onTouch(v, event)
+     }
+ }
+ 
+@@ -1138,7 +1136,6 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+     var doubleTapArmed = false      // 第二击已按下，滑动时执行“双击后滑动”动作
+     var pendingClickRelease: Runnable? = null  // 单击后延迟释放（可被第二击取消以衔接拖拽）
+     var pendingClickBit = 0         // 待释放的单击键位（0=无）
+-    val HOLD_FOR_DOUBLE_MS = 200L   // 可衔接拖拽时单击的按住时长
+     val SCROLL_SENSITIVITY = 0.3f  // 滚动灵敏度默认值（像素 -> 滚轮单位，越小越慢）
+     var wheelAccumX = 0f           // 双指滚动的水平/垂直累积量（传统滚动，降灵敏度用）
+     var wheelAccumY = 0f
+@@ -1147,7 +1144,8 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+     var mouseSens = 1f             // 鼠标灵敏度（来自布局配置）
+     var mouseAccel = 0f            // 鼠标加速度（来自布局配置，0=无加速度）
+     var moveSlop = 4f              // 滑动判定距离（来自布局配置，累计位移超过它才判定为滑动）
+-    var gestureTravel = 0f         // 本次手势累计位移
++    val motion = com.zyz4.gkme.input.PadMotionGate()
++    val positions = mutableMapOf<Int, android.graphics.PointF>()
+     var scrollSens = SCROLL_SENSITIVITY // 滚动灵敏度（来自布局配置）
+     var invertScrollV = false      // 反转纵向滚动方向（来自布局配置）
+     var invertScrollH = false      // 反转横向滚动方向（来自布局配置）
+@@ -1159,12 +1157,12 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+     var oneFingerSwipeAction = MouseGestureAction.MOVE_CURSOR
+     var twoFingerSwipeAction = MouseGestureAction.SCROLL
+     var threeFingerSwipeAction = MouseGestureAction.SCROLL
+-    val tapThreshold = 200L        // 单击判定阈值：手指按住小于此值算单击
++    val tapThreshold = android.view.ViewConfiguration.getLongPressTimeout().toLong()        // 单击判定阈值：手指按住小于此值算单击
+     val clickHoldTime = 40L        // 模拟点击的按住时长（按下→释放的间隔）
+ 
+     // per-pointer down times for right-click detection
+     val pointerDownTimes = mutableMapOf<Int, Long>()
+-    // per-pointer 速度估计：批处理历史样本 + EMA 速度，位移按平滑速度积分。
++    // per-pointer 速度估计：批处理历史样本 + EMA 速度，位移取自实际触点坐标。
+     val cursorTrackers = mutableMapOf<Int, EmaVelocityTracker>()
+ 
+     val DOUBLE_TAP_WINDOW = 200L   // 第一击按下后一定时间的再次轻点 -> 潜在双击/按住拖动
+@@ -1190,8 +1188,9 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+         threeFingerSwipeAction = pos.threeFingerSwipeAction
+     }
+ 
+-    /** 每根手指独立估计速度：批处理历史样本 + EMA，位移按平滑速度积分。 */
++    /** 每根手指独立估计速度：批处理历史样本 + EMA，位移取自实际触点坐标。 */
+     fun trackPointer(pid: Int, x: Float, y: Float, time: Long) {
++        positions[pid] = android.graphics.PointF(x,y)
+         cursorTrackers[pid] = EmaVelocityTracker(MOUSEPAD_TAG).also { it.start(x, y, time) }
+     }
+ 
+@@ -1209,26 +1208,16 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+             activeDragBit = 0
+         }
+     }
+-    /**
+-     * 发送一次点击（按下后延迟释放）。[trackForDouble] 为 true 时记录待释放
+-     * 状态，第二击按下时可取消释放，使按键保持以无缝衔接“双击后滑动”。
+-     */
+-    fun click(bit: Int, holdMs: Long = clickHoldTime, trackForDouble: Boolean = false) {
++    fun click(bit: Int) {
+         press(bit)
+-        val r = object : Runnable {
+-            override fun run() {
+-                release(bit)
+-                if (pendingClickRelease === this) {
+-                    pendingClickRelease = null
+-                    pendingClickBit = 0
+-                }
+-            }
+-        }
+-        if (trackForDouble) {
+-            pendingClickRelease = r
+-            pendingClickBit = bit
++        pendingClickBit = bit
++        val releaseClick = Runnable {
++            release(bit)
++            pendingClickBit = 0
++            pendingClickRelease = null
+         }
+-        _mainHandler.postDelayed(r, holdMs)
++        pendingClickRelease = releaseClick
++        _mainHandler.postDelayed(releaseClick, clickHoldTime)
+     }
+     /**
+      * 应用鼠标灵敏度与指针加速度后上报位移。
+@@ -1343,11 +1332,11 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+     }
+ 
+     /** 点击手势：左键 / 右键 / 中键。 */
+-    fun applyTap(action: MouseGestureAction, holdMs: Long = clickHoldTime, trackForDouble: Boolean = false) {
++    fun applyTap(action: MouseGestureAction) {
+         when (action) {
+-            MouseGestureAction.LEFT_CLICK -> click(1, holdMs, trackForDouble)
+-            MouseGestureAction.RIGHT_CLICK -> click(2, holdMs, trackForDouble)
+-            MouseGestureAction.MIDDLE_CLICK -> click(4, holdMs, trackForDouble)
++            MouseGestureAction.LEFT_CLICK -> click(1)
++            MouseGestureAction.RIGHT_CLICK -> click(2)
++            MouseGestureAction.MIDDLE_CLICK -> click(4)
+             else -> {}
+         }
+     }
+@@ -1366,6 +1355,43 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+         else -> MouseGestureAction.NONE
+     }
+ 
++    fun move(event: MotionEvent) {
++        var totalDx = 0f
++        var totalDy = 0f
++        var totalVx = 0f
++        var totalVy = 0f
++        val count = event.pointerCount
++        for (i in 0 until count) {
++            val pid = event.getPointerId(i)
++            val tracker = cursorTrackers[pid]
++                ?: EmaVelocityTracker(MOUSEPAD_TAG).also {
++                    it.start(event.getX(i), event.getY(i), event.eventTime)
++                    cursorTrackers[pid] = it
++                }
++            // 历史样本 + EMA 速度：一个事件内的所有原始样本都参与，位移取自实际触点坐标。
++            tracker.add(event, i)
++            tracker.consumeDelta()
++            val x = event.getX(i); val y = event.getY(i)
++            val last = positions.getOrPut(pid) { android.graphics.PointF(x,y) }
++            totalDx += x - last.x; totalDy += y - last.y; last.set(x,y)
++            totalVx += tracker.vx
++            totalVy += tracker.vy
++        }
++        if (count > 0) {
++            totalDx /= count
++            totalDy /= count
++            totalVx /= count
++            totalVy /= count
++        }
++        if (count > gestureMaxPointers) gestureMaxPointers = count
++
++        motion.add(totalDx,totalDy,moveSlop) { dx,dy ->
++            val speed = kotlin.math.hypot(totalVx,totalVy)
++            applySwipe(swipeActionFor(count),dx,dy,speed)
++        }
++        gestureMoved = motion.moved
++    }
++
+     return View.OnTouchListener { _, event ->
+         val masked = event.action and MotionEvent.ACTION_MASK
+         val pointerCount = event.pointerCount
+@@ -1378,7 +1404,7 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+                 trackPointer(pid, event.getX(idx), event.getY(idx), event.eventTime)
+                 gestureMoved = false
+                 gestureMaxPointers = 1
+-                gestureTravel = 0f
++                motion.reset()
+                 wheelAccumX = 0f
+                 wheelAccumY = 0f
+                 cursorAccumX = 0f
+@@ -1391,25 +1417,13 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+                         (event.eventTime - lastSingleTapUpTime) < DOUBLE_TAP_WINDOW
+                 lastSingleTapUpTime = 0L
+ 
+-                if (doubleTapArmed) {
+-                    // 取消上一击的延迟释放，使按键保持，无缝衔接“双击后滑动”
+-                    pendingClickRelease?.let { _mainHandler.removeCallbacks(it) }
++                if (pendingClickRelease != null) {
++                    _mainHandler.removeCallbacks(pendingClickRelease!!)
+                     pendingClickRelease = null
+-                    val dragBit = when (doubleTapDragAction) {
+-                        MouseGestureAction.LEFT_DRAG -> 1
+-                        MouseGestureAction.RIGHT_DRAG -> 2
+-                        MouseGestureAction.MIDDLE_DRAG -> 4
+-                        else -> 0
+-                    }
+-                    // 上一击按住的键位与拖拽键位不同则先释放
+-                    if (pendingClickBit != 0 && pendingClickBit != dragBit) {
+-                        release(pendingClickBit)
+-                    }
++                    if (pendingClickBit != 0) release(pendingClickBit)
+                     pendingClickBit = 0
+-                    if (dragBit != 0) {
+-                        activeDragBit = dragBit
+-                        press(dragBit)
+-                    }
++                }
++                if (doubleTapArmed) {
+                     mp.isPressed = true
+                     mousepadHighlight(mp, true, a)
+                     a.performHaptic(isPress = true)
+@@ -1436,49 +1450,11 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+                 val liftedPid = event.getPointerId(idx)
+                 pointerDownTimes.remove(liftedPid)
+                 cursorTrackers.remove(liftedPid)
++                positions.remove(liftedPid)
+             }
+-            MotionEvent.ACTION_MOVE -> {
+-                var totalDx = 0f
+-                var totalDy = 0f
+-                var totalVx = 0f
+-                var totalVy = 0f
+-                val count = pointerCount
+-                for (i in 0 until count) {
+-                    val pid = event.getPointerId(i)
+-                    val tracker = cursorTrackers[pid]
+-                        ?: EmaVelocityTracker(MOUSEPAD_TAG).also {
+-                            it.start(event.getX(i), event.getY(i), event.eventTime)
+-                            cursorTrackers[pid] = it
+-                        }
+-                    // 历史样本 + EMA 速度：一个事件内的所有原始样本都参与，位移按平滑速度积分。
+-                    tracker.add(event, i)
+-                    tracker.consumeDelta()
+-                    totalDx += tracker.deltaX
+-                    totalDy += tracker.deltaY
+-                    totalVx += tracker.vx
+-                    totalVy += tracker.vy
+-                }
+-                if (count > 0) {
+-                    totalDx /= count
+-                    totalDy /= count
+-                    totalVx /= count
+-                    totalVy /= count
+-                }
+-                if (count > gestureMaxPointers) gestureMaxPointers = count
+-
+-                // 累计位移超过阈值即判定为滑动，之后即使单次位移减小也保持滑动
+-                gestureTravel += Math.abs(totalDx) + Math.abs(totalDy)
+-                if (!gestureMoved && gestureTravel > moveSlop) {
+-                    gestureMoved = true
+-                }
+-                if (gestureMoved) {
+-                    // 速度用时间维度的 EMA 估计（px/ms），不用本帧位移：同一手势无论
+-                    // 触控采样率或网络发送间隔如何变化，加速度倍率都保持一致。
+-                    val speedPxPerMs = Math.sqrt((totalVx * totalVx + totalVy * totalVy).toDouble()).toFloat()
+-                    applySwipe(swipeActionFor(count), totalDx, totalDy, speedPxPerMs)
+-                }
+-            }
++            MotionEvent.ACTION_MOVE -> move(event)
+             MotionEvent.ACTION_UP -> {
++                if (gestureMaxPointers == 1) move(event)
+                 val pid = event.getPointerId(event.actionIndex)
+                 val downTime = pointerDownTimes[pid] ?: event.downTime
+                 val dur = event.eventTime - downTime
+@@ -1504,13 +1480,7 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+                             applyTap(singleTapAction)
+                         } else {
+                             lastSingleTapUpTime = event.eventTime
+-                            // “双击后滑动”非“无”时，单击按住 200ms 并准备衔接拖拽
+-                            val track = doubleTapDragAction != MouseGestureAction.NONE
+-                            applyTap(
+-                                singleTapAction,
+-                                if (track) HOLD_FOR_DOUBLE_MS else clickHoldTime,
+-                                track,
+-                            )
++                            applyTap(singleTapAction)
+                         }
+                     } else {
+                         applyTap(tapActionFor(gestureMaxPointers))
+@@ -1522,11 +1492,12 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+                 doubleTapArmed = false
+                 gestureMoved = false
+                 gestureMaxPointers = 0
+-                gestureTravel = 0f
++                motion.reset()
+                 wheelAccumX = 0f
+                 wheelAccumY = 0f
+                 cursorAccumX = 0f
+                 cursorAccumY = 0f
++                positions.clear()
+                 cursorTrackers.clear()
+             }
+             MotionEvent.ACTION_CANCEL -> {
+@@ -1537,12 +1508,14 @@ internal fun MainActivity.attachMousepadGestures(mp: FrameLayout, useConfig: Boo
+                 }
+                 pendingClickRelease?.let { _mainHandler.removeCallbacks(it) }
+                 pendingClickRelease = null
++                if (pendingClickBit != 0) release(pendingClickBit)
+                 pendingClickBit = 0
+                 releaseAll()
+                 doubleTapArmed = false
+                 gestureMoved = false
+                 gestureMaxPointers = 0
+                 pointerDownTimes.clear()
++                positions.clear()
+                 cursorTrackers.clear()
+                 wheelAccumX = 0f
+                 wheelAccumY = 0f
+diff --git a/android/src/main/java/com/zyz4/gkme/MainActivityLicense.kt b/android/src/main/java/com/zyz4/gkme/MainActivityLicense.kt
+index 25be915..454b4f1 100644
+--- a/android/src/main/java/com/zyz4/gkme/MainActivityLicense.kt
++++ b/android/src/main/java/com/zyz4/gkme/MainActivityLicense.kt
+@@ -239,5 +239,5 @@ private fun MainActivity.licenseDp(value: Int): Int =
+ 
+ /** 拒绝协议时退出整个任务，不留下空 Activity。 */
+ internal fun MainActivity.exitApplication() {
+-    finishAndRemoveTask()
++    finish()
+ }
+diff --git a/android/src/main/java/com/zyz4/gkme/MainActivityObservation.kt b/android/src/main/java/com/zyz4/gkme/MainActivityObservation.kt
+index 17d9297..e5a50a1 100644
+--- a/android/src/main/java/com/zyz4/gkme/MainActivityObservation.kt
++++ b/android/src/main/java/com/zyz4/gkme/MainActivityObservation.kt
+@@ -36,6 +36,7 @@ internal fun MainActivity.observeState() {
+                 var wasConnected = false
+                 a.viewModel.connectionState.collect { st ->
+                     a.externalMouseController.updateCapture()
++                    a.updateYanYiConnection()
+                     for (label in a.touchpadLabels) label.text = st.statusText
+                     for (label in a.mousepadLabels) label.text = st.statusText
+                     if (a.settingsInflated) {
+@@ -89,6 +90,9 @@ internal fun MainActivity.observeState() {
+                     }
+                 }
+             }
++            launch {
++                a.viewModel.connectionManager.mouseReceipt.collect { a.updateYanYiConnection() }
++            }
+             launch {
+                 a.viewModel.displayMode.collect { mode ->
+                     a.updateButtonLabels(mode)
+@@ -101,6 +105,7 @@ internal fun MainActivity.observeState() {
+             }
+             launch {
+                 a.viewModel.settings.collect { s ->
++                    a.updateYanYiConnection()
+                     a.externalMouseController.updateCapture()
+                     a.controlViews["touchpad"]?.visibility = View.VISIBLE
+                     if (a.settingsInflated) {
+@@ -262,3 +267,34 @@ internal fun MainActivity.observeState() {
+         }
+     }
+ }
++
++internal fun MainActivity.updateYanYiConnection() {
++    val state = viewModel.connectionState.value
++    val transport = when (viewModel.settings.value.connectionMode) {
++        com.zyz4.gkme.model.ConnectionMode.WIFI -> "局域网"
++        com.zyz4.gkme.model.ConnectionMode.USB -> "USB"
++        com.zyz4.gkme.model.ConnectionMode.BLUETOOTH -> "蓝牙"
++        com.zyz4.gkme.model.ConnectionMode.LOCAL -> "本机"
++    }
++    val wifi = viewModel.connectionManager.connectedWifiPeer != null
++    val report = if (wifi) viewModel.connectionManager.mouseReceipt.value else null
++    findViewById<TextView>(R.id.yanYiMouseReceipt)?.apply {
++        visibility = if (wifi) View.VISIBLE else View.GONE
++        text = if (report == null) "等待电脑 GKME 回执。两端使用同版言易；已单独启动的旧版 GKME 可在退出后重新连接。" else
++            "电脑已收  移动 ${report.receivedMoves} · 左键按下 ${report.receivedDown} / 松开 ${report.receivedUp}\n" +
++            "提交给虚拟鼠标  移动 ${report.submittedMoves} · 左键按下 ${report.submittedDown} / 松开 ${report.submittedUp}" +
++            (if (report.waitingReports != 0) "\n等待鼠标处理：${report.waitingReports} 帧" else "") +
++            (if (report.discardedReports != 0) "\n已丢弃过期或排队过多的输入：${report.discardedReports} 帧" else "")
++    }
++    val button = findViewById<Button>(R.id.yanYiConnection)
++    button.text = "$transport · " + when {
++        report != null && !report.mouseReady -> "已连接 · 等待电脑启用鼠标"
++        report != null && !report.gamepadReady -> "已连接 · 鼠标就绪，手柄待就绪"
++        state.connected && viewModel.settings.value.connectionMode == ConnectionMode.WIFI && !wifi -> state.statusText
++        state.connected -> "已连接"
++        state.phase == ConnectionPhase.LISTENING -> "等待连接"
++        state.phase == ConnectionPhase.ERROR -> "连接异常"
++        else -> state.statusText
++    }
++    button.contentDescription = button.text.toString() + "，打开连接与驱动"
++}
+diff --git a/android/src/main/java/com/zyz4/gkme/MainActivitySettings.kt b/android/src/main/java/com/zyz4/gkme/MainActivitySettings.kt
+index 7d971ff..2a79c13 100644
+--- a/android/src/main/java/com/zyz4/gkme/MainActivitySettings.kt
++++ b/android/src/main/java/com/zyz4/gkme/MainActivitySettings.kt
+@@ -590,17 +590,51 @@ internal fun MainActivity.setupSettings() {
+ 
+     // Audio VC indicator polling will be started in selectSettingsCategory when index == 6
+ 
++    a.updateYanYiConnection()
++    val driverCheck = a.findViewById<Button>(R.id.yanYiDriverCheck)
++    driverCheck.setOnClickListener {
++        val manager = a.viewModel.connectionManager
++        val peer = manager.connectedWifiPeer
++        if (peer == null) {
++            a.showToast("请先用 Wi-Fi 连接电脑；USB 和蓝牙可在电脑端「连接与驱动」中检测")
++            return@setOnClickListener
++        }
++        driverCheck.isEnabled = false
++        driverCheck.text = "正在检测…"
++        a.lifecycleScope.launch {
++            try {
++                val report = withContext(Dispatchers.IO) { org.localsend.localsend_app.GamepadDriverCheck.query(peer) }
++                if (a.inSettings && manager.connectedWifiPeer == peer) {
++                    android.app.AlertDialog.Builder(a).setTitle("电脑驱动状态").setMessage(report)
++                        .setPositiveButton(android.R.string.ok, null).show()
++                }
++            } finally {
++                driverCheck.text = "检测已连接电脑的驱动"
++                driverCheck.isEnabled = true
++            }
++        }
++    }
++    val preferences = a.getSharedPreferences("yanyi_gamepad", android.content.Context.MODE_PRIVATE)
++    val outputs = mapOf(R.id.yanYiMouse to "mouse", R.id.yanYiGamepad to "gamepad", R.id.yanYiPrecision to "precision")
++    a.findViewById<android.widget.RadioGroup>(R.id.yanYiTouchpadOutput).apply {
++        check(outputs.entries.firstOrNull { it.value == preferences.getString("touchpad_output", "mouse") }?.key ?: R.id.yanYiMouse)
++        setOnCheckedChangeListener { _, id ->
++            val output = outputs[id] ?: return@setOnCheckedChangeListener
++            preferences.edit().putString("touchpad_output", output).apply()
++        }
++    }
+     val connectionChipIds = listOf(R.id.btnConnWifi, R.id.btnConnBluetooth, R.id.btnConnUsb, R.id.btnConnLocal)
+     listOf(R.id.btnConnWifi to 0, R.id.btnConnBluetooth to 1, R.id.btnConnUsb to 2, R.id.btnConnLocal to 3).forEach { (id, idx) ->
+         a.findViewById<Button>(id).setOnClickListener {
+-            if (a.viewModel.connectionState.value.phase != ConnectionPhase.IDLE) {
+-                a.showToast(getString(R.string.i18n_stop_the_service_first))
+-                return@setOnClickListener
+-            }
+-            a.selectChipGroup(connectionChipIds, idx)
+             val mode = ConnectionMode.entries[idx]
++            if (!a.viewModel.connectionManager.settingsLoaded.value || mode == a.viewModel.settings.value.connectionMode) return@setOnClickListener
++            val running = a.viewModel.connectionState.value.phase != ConnectionPhase.IDLE
++            if (running) a.toggleService()
+             a.viewModel.updateConnectionMode(mode)
++            a.selectChipGroup(connectionChipIds, idx)
+             a.updateSettingsVisibility(mode)
++            if (running && mode != ConnectionMode.LOCAL &&
++                !(mode == ConnectionMode.WIFI && a.viewModel.settings.value.controlType == ControlType.CONTROLLED)) a.toggleService()
+         }
+     }
+ 
+diff --git a/android/src/main/java/com/zyz4/gkme/YanYiKeyboard.kt b/android/src/main/java/com/zyz4/gkme/YanYiKeyboard.kt
+new file mode 100644
+index 0000000..f982b50
+--- /dev/null
++++ b/android/src/main/java/com/zyz4/gkme/YanYiKeyboard.kt
+@@ -0,0 +1,209 @@
++package com.zyz4.gkme
++
++import android.graphics.Rect
++import android.content.Context
++import android.content.pm.ActivityInfo
++import android.graphics.Color
++import android.os.Handler
++import android.os.Looper
++import android.text.InputFilter
++import android.view.Gravity
++import android.view.MotionEvent
++import android.view.View
++import android.view.inputmethod.EditorInfo
++import android.view.inputmethod.InputMethodManager
++import android.widget.*
++import androidx.lifecycle.DefaultLifecycleObserver
++import androidx.lifecycle.LifecycleOwner
++
++/** All keyboard reports use the active GKME transport and the normal input queue. */
++internal class YanYiKeyboard(private val activity: MainActivity) {
++    private val model = activity.viewModel
++    private val host = activity.findViewById<FrameLayout>(android.R.id.content)
++    private lateinit var toggle: Button
++    val isOpen: Boolean get() = panel.visibility == View.VISIBLE
++    private val source = Any()
++    private val held = mutableSetOf<Int>()
++    private val handler = Handler(Looper.getMainLooper())
++    private val panel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
++    private val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
++    private val input = EditText(activity).apply {
++        hint = "用手机输入法输入文字"; setSingleLine()
++        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
++        filters = arrayOf(InputFilter.LengthFilter(128))
++    }
++    private var sending = false
++    private val orientation = activity.requestedOrientation
++    private val tabs = mutableListOf<Button>()
++    private val observer = object : DefaultLifecycleObserver {
++        override fun onPause(owner: LifecycleOwner) { if (isOpen) close() }
++    }
++    private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
++    private fun key(code: Int, down: Boolean) {
++        if (down && held.add(code)) model.onKeyDown(code, source)
++        if (!down && held.remove(code)) model.onKeyUp(code, source)
++    }
++    private fun release() {
++        handler.removeCallbacksAndMessages(null)
++        for (code in held.toList().asReversed()) key(code, false)
++        sending = false
++    }
++    private fun row(parent: LinearLayout) = LinearLayout(activity).also { parent.addView(it) }
++    private fun button(row: LinearLayout, name: String, action: () -> Unit): Button {
++        val b = Button(activity).apply {
++            text = name; isAllCaps = false; textSize = 12f; minWidth = 0; minimumWidth = 0
++            minHeight = 0; minimumHeight = 0; setPadding(0,0,0,0); setOnClickListener { action() }
++        }
++        row.addView(b, LinearLayout.LayoutParams(0, dp(40), 1f))
++        return b
++    }
++    fun install() {
++        panel.isClickable = true
++        panel.elevation = dp(10).toFloat()
++        panel.visibility = View.GONE
++        panel.setPadding(dp(4), dp(2), dp(4), dp(4)); panel.setBackgroundColor(Color.rgb(31,36,44))
++        val top = row(panel)
++        listOf("手机输入法","全键盘","快捷键").forEachIndexed { i, title ->
++            tabs.add(button(top, title) { show(i) })
++        }
++        button(top,"收起") { close() }
++        val scroll = ScrollView(activity); scroll.addView(body)
++        panel.addView(scroll, LinearLayout.LayoutParams(-1,-2))
++        val layout = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { topMargin = dp(50) }
++        host.addView(panel, layout)
++        toggle = Button(activity).apply {
++            text="键盘"; contentDescription="展开键盘"; textSize=12f; setPadding(0,0,0,0)
++            elevation=dp(12).toFloat()
++            setOnClickListener { if (isOpen) close() else open() }
++        }
++        host.addView(toggle,FrameLayout.LayoutParams(dp(48),dp(44),Gravity.TOP or Gravity.RIGHT).apply { topMargin=dp(3) })
++        activity.lifecycle.addObserver(observer)
++        host.viewTreeObserver.addOnGlobalLayoutListener {
++            if (isOpen) {
++                val visible = Rect(); host.getWindowVisibleDisplayFrame(visible)
++                val xy = IntArray(2); host.getLocationOnScreen(xy)
++                val margin = (xy[1]+host.height-visible.bottom).coerceAtLeast(0)
++                if(layout.bottomMargin!=margin) { layout.bottomMargin=margin; panel.layoutParams=layout }
++            }
++        }
++    }
++    private fun open() {
++        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
++        panel.visibility=View.VISIBLE
++        toggle.contentDescription="收起键盘"; toggle.isSelected=true
++        show(1)
++    }
++    fun close() {
++        release()
++        if (input.isAttachedToWindow) (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
++            .hideSoftInputFromWindow(input.windowToken,0)
++        panel.visibility=View.GONE; input.clearFocus()
++        toggle.contentDescription="展开键盘"; toggle.isSelected=false
++        activity.requestedOrientation = orientation
++    }
++    private fun show(mode: Int) {
++        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
++        if (mode != 0 && input.isAttachedToWindow) imm.hideSoftInputFromWindow(input.windowToken, 0)
++        (input.parent as? LinearLayout)?.removeView(input)
++        release(); body.removeAllViews()
++        tabs.forEachIndexed { i,b -> b.isEnabled = i != mode }
++        when(mode) {
++            0 -> {
++                body.addView(input)
++                val line = row(body); val send = button(line,"发送到电脑") { sendText() }
++                input.requestFocus(); input.post { imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
++                input.setOnEditorActionListener { _, id, _ ->
++                    if(id == EditorInfo.IME_ACTION_DONE) { send.performClick(); true } else false
++                }
++            }
++            1 -> full()
++            else -> {
++                val items = listOf("复制" to listOf(224,6),"粘贴" to listOf(224,25),"全选" to listOf(224,4),
++                    "撤销" to listOf(224,29),"保存" to listOf(224,22),"切换窗口" to listOf(226,43))
++                items.chunked(3).forEach { group ->
++                    val line = row(body)
++                    group.forEach { (name,codes) -> button(line,name) {
++                        codes.forEach { key(it,true) }; codes.asReversed().forEach { key(it,false) }
++                    } }
++                }
++            }
++        }
++    }
++    private fun full() {
++        fun letters(s: String) = s.map { it.toString() to it.code - 65 + 4 }
++        val rows = listOf(
++            listOf("Esc" to 41)+(1..12).map { "F"+it to 57+it },
++            listOf("`" to 53)+(1..10).map { (it%10).toString() to 29+it }+listOf("-" to 45,"=" to 46,"⌫" to 42),
++            listOf("Tab" to 43)+letters("QWERTYUIOP")+listOf("[" to 47,"]" to 48,"\\" to 49),
++            listOf("Caps" to 57)+letters("ASDFGHJKL")+listOf(";" to 51,"'" to 52,"Enter" to 40),
++            listOf("Shift" to 225)+letters("ZXCVBNM")+listOf("," to 54,"." to 55,"/" to 56,"↑" to 82),
++            listOf("Ctrl" to 224,"Win" to 227,"Alt" to 226,"空格" to 44,"←" to 80,"↓" to 81,"→" to 79,"Del" to 76),
++            listOf("PrtSc" to 70,"ScrLk" to 71,"Pause" to 72,"Ins" to 73,"Home" to 74,"PgUp" to 75,"End" to 77,"PgDn" to 78)
++        )
++        fun keyRow(keys: List<Pair<String,Int>>) {
++            val line = row(body)
++            for ((name,code) in keys) {
++                lateinit var b: Button
++                b = button(line,name) {
++                    if(code >= 224) { key(code,code !in held); b.alpha = if(code in held) .6f else 1f }
++                    else { key(code,true); key(code,false) }
++                }
++                if(code < 224) b.setOnTouchListener { _,e ->
++                    when(e.actionMasked) {
++                        MotionEvent.ACTION_DOWN -> { key(code,true); b.isPressed=true }
++                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { key(code,false); b.isPressed=false }
++                    }; true
++                }
++            }
++        }
++        for (keys in rows) keyRow(keys)
++        val numberToggle = row(body)
++        val numeric = listOf(listOf("Num" to 83,"÷" to 84,"×" to 85,"−" to 86,"+" to 87,"Enter" to 88),
++            (1..9).map { it.toString() to 88+it } + listOf("0" to 98,"." to 99))
++        val first = body.childCount
++        for (keys in numeric) { keyRow(keys); body.getChildAt(body.childCount-1).visibility=View.GONE }
++        button(numberToggle,"数字小键盘") {
++            val visibility = if(body.getChildAt(first).visibility==View.GONE) View.VISIBLE else View.GONE
++            for(i in first until body.childCount) body.getChildAt(i).visibility=visibility
++        }
++    }
++    private fun sendText() {
++        if (sending) return
++        val bytes = input.text.toString().toByteArray(Charsets.UTF_8)
++        if (!model.connectionState.value.connected) { input.error = "请先连接电脑"; return }
++        if (bytes.isEmpty() || bytes.size>255 || input.text.any { it.code<32 || it.code==127 }) {
++            input.error = "请输入 1 至 255 字节的单行文字"; return
++        }
++        val codes = YanYiTextFrame.keys(bytes)
++        sending = true
++        val generation = model.connectionManager.inputGeneration
++        listOf(224,225,226).forEach { key(it,true) }
++        fun step(index: Int) {
++            if (!model.connectionState.value.connected || model.connectionManager.inputGeneration != generation) { release(); return }
++            if(index==codes.size) { release(); return }
++            key(codes[index],true)
++            handler.postDelayed({
++                key(codes[index],false)
++                handler.postDelayed({ step(index+1) }, if(index==0) 120 else 16)
++            },16)
++        }
++        step(0)
++    }
++}
++
++internal object YanYiTextFrame {
++    fun keys(utf8: ByteArray): List<Int> {
++        require(utf8.size in 1..255)
++        val frame = byteArrayOf(utf8.size.toByte()) + utf8
++        var crc = 0xffff
++        for(b in frame) {
++            crc = crc xor ((b.toInt() and 255) shl 8)
++            repeat(8) { crc = ((crc shl 1) xor (if(crc and 0x8000 != 0) 0x1021 else 0)) and 65535 }
++        }
++        val keys = mutableListOf(66) // Ctrl+Alt+Shift+F9 starts the desktop receiver.
++        for(b in frame + byteArrayOf((crc ushr 8).toByte(),crc.toByte())) {
++            keys.add(4 + ((b.toInt() and 255) ushr 4)); keys.add(4 + (b.toInt() and 15))
++        }
++        keys.add(67); return keys
++    }
++}
+diff --git a/android/src/main/java/com/zyz4/gkme/data/SettingsRepository.kt b/android/src/main/java/com/zyz4/gkme/data/SettingsRepository.kt
+index dc5a8bd..b1ba5c2 100644
+--- a/android/src/main/java/com/zyz4/gkme/data/SettingsRepository.kt
++++ b/android/src/main/java/com/zyz4/gkme/data/SettingsRepository.kt
+@@ -251,7 +251,7 @@ class SettingsRepository @Inject constructor(
+                 controllerIndex = prefs[Keys.ADAPTIVE_TRIGGER_CONTROLLER_CONNECTED_INDEX] ?: 0,
+             ),
+             swapAdaptiveTriggers = prefs[Keys.SWAP_ADAPTIVE_TRIGGERS] ?: false,
+-            autoStartEnabled = prefs[Keys.AUTO_START_ENABLED] ?: false,
++            autoStartEnabled = prefs[Keys.AUTO_START_ENABLED] ?: true,
+             gyroEnabled = prefs[Keys.GYRO_ENABLED] ?: true,
+             gyroSensitivityX = prefs[Keys.GYRO_SENSITIVITY_X] ?: 100,
+             gyroSensitivityY = prefs[Keys.GYRO_SENSITIVITY_Y] ?: 100,
+diff --git a/android/src/main/java/com/zyz4/gkme/input/InputReportQueue.kt b/android/src/main/java/com/zyz4/gkme/input/InputReportQueue.kt
+index 1fde126..7d90b60 100644
+--- a/android/src/main/java/com/zyz4/gkme/input/InputReportQueue.kt
++++ b/android/src/main/java/com/zyz4/gkme/input/InputReportQueue.kt
+@@ -5,6 +5,8 @@ internal data class InputReport(val keyboard: KeyboardReport, val mouse: MouseRe
+ /** One ordered stream preserves Ctrl+click, short clicks and keyboard transitions between ticks. */
+ internal class InputReportQueue {
+     private var keyboard = KeyboardReport()
++    private var externalButtons = 0
++    private var padButtons = 0
+     private var mouseButtons = 0
+     private val pending = ArrayDeque<InputReport>()
+ 
+@@ -17,6 +19,22 @@ internal class InputReportQueue {
+ 
+     @Synchronized
+     fun mouse(report: MouseReport) {
++        externalButtons = report.buttons
++        mergeMouse(report.copy(buttons = externalButtons or padButtons))
++    }
++
++    @Synchronized
++    fun touchpadButtons(mask: Int) {
++        padButtons = mask
++        mergeMouse(MouseReport(externalButtons or mask))
++    }
++
++    @Synchronized
++    fun touchpadMotion(dx: Int, dy: Int, wheel: Int, pan: Int) {
++        mergeMouse(MouseReport(externalButtons or padButtons, dx, dy, wheel, pan))
++    }
++
++    private fun mergeMouse(report: MouseReport) {
+         val previous = pending.lastOrNull()
+         if (previous != null && previous.keyboard == keyboard && mouseButtons == report.buttons) {
+             pending.removeLast()
+@@ -43,7 +61,7 @@ internal class InputReportQueue {
+     @Synchronized
+     fun reset(currentKeyboard: KeyboardReport) {
+         keyboard = currentKeyboard
+-        mouseButtons = 0
++        externalButtons = 0; padButtons = 0; mouseButtons = 0
+         pending.clear()
+     }
+ 
+diff --git a/android/src/main/java/com/zyz4/gkme/input/PadMotionGate.kt b/android/src/main/java/com/zyz4/gkme/input/PadMotionGate.kt
+new file mode 100644
+index 0000000..81c98c5
+--- /dev/null
++++ b/android/src/main/java/com/zyz4/gkme/input/PadMotionGate.kt
+@@ -0,0 +1,19 @@
++package com.zyz4.gkme.input
++
++/** Preserve displacement accumulated before the finger leaves the tap zone. */
++internal class PadMotionGate {
++    private var pendingX = 0f
++    private var pendingY = 0f
++    var moved = false
++        private set
++
++    fun reset() { pendingX = 0f; pendingY = 0f; moved = false }
++    fun add(dx: Float, dy: Float, slop: Float, emit: (Float, Float) -> Unit) {
++        pendingX += dx; pendingY += dy
++        if (!moved && pendingX * pendingX + pendingY * pendingY > slop * slop) moved = true
++        if (moved && (pendingX != 0f || pendingY != 0f)) {
++            emit(pendingX, pendingY)
++            pendingX = 0f; pendingY = 0f
++        }
++    }
++}
+diff --git a/android/src/main/java/com/zyz4/gkme/model/AppSettings.kt b/android/src/main/java/com/zyz4/gkme/model/AppSettings.kt
+index 3e6b677..38024a2 100644
+--- a/android/src/main/java/com/zyz4/gkme/model/AppSettings.kt
++++ b/android/src/main/java/com/zyz4/gkme/model/AppSettings.kt
+@@ -291,7 +291,7 @@ data class AppSettings(
+     val adaptiveTriggerDeviceConnected: AdaptiveTriggerDevice = AdaptiveTriggerDevice.controllerTrigger(0),
+     /** Swaps the left/right output channels of the adaptive-trigger effect. */
+     val swapAdaptiveTriggers: Boolean = false,
+-    val autoStartEnabled: Boolean = false,
++    val autoStartEnabled: Boolean = true,
+     val gyroEnabled: Boolean = true,
+     val gyroSensitivityX: Int = 100,
+     val gyroSensitivityY: Int = 100,
+diff --git a/android/src/main/java/com/zyz4/gkme/service/ConnectionManager.kt b/android/src/main/java/com/zyz4/gkme/service/ConnectionManager.kt
+index 8a3d4a8..eee515f 100644
+--- a/android/src/main/java/com/zyz4/gkme/service/ConnectionManager.kt
++++ b/android/src/main/java/com/zyz4/gkme/service/ConnectionManager.kt
+@@ -121,8 +121,10 @@ class ConnectionManager @Inject constructor(
+      * 当前生效的传输协议。WiFi(UDP) 与 Emotion(DSU) 在设计上互斥（只有一个生效），
+      * 后连接的真实客户端会接管；@Volatile 保证跨线程可见性。
+      */
+-    @Volatile
+-    private var activeProtocol = ActiveProtocol.NONE
++    @Volatile private var wifiHelloConfirmed = false
++    private val _mouseReceipt = MutableStateFlow<com.zyz4.gkme.proto.MouseReceipt?>(null)
++    val mouseReceipt = _mouseReceipt.asStateFlow()
++    @Volatile private var activeProtocol = ActiveProtocol.NONE
+ 
+     // 持久化的鼠标按键电平状态。普通手柄状态包会以较高速率持续发送，
+     // 若其中包含 mouse_buttons=0 会把 Windows 端"按住"的按键清零，造成连点。
+@@ -139,6 +141,11 @@ class ConnectionManager @Inject constructor(
+     private val _connectionState = MutableStateFlow(ConnectionState())
+     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+ 
++    val connectedWifiPeer: java.net.InetAddress?
++        get() = if (_connectionState.value.connected && activeProtocol == ActiveProtocol.WIFI &&
++            _settings.value.connectionMode == ConnectionMode.WIFI &&
++            _settings.value.controlType == com.zyz4.gkme.model.ControlType.CONTROLLER) udpService.pcAddress?.address else null
++
+     /** DSU/Emotion and the controlled-device role do not carry keyboard input. */
+     val canForwardExternalInput: Boolean
+         get() = _connectionState.value.connected &&
+@@ -397,6 +404,7 @@ class ConnectionManager @Inject constructor(
+             delay(1000)
+             when (activeProtocol) {
+                 ActiveProtocol.WIFI -> {
++                    if (!wifiHelloConfirmed && udpService.pcAddress != null) sendDeviceHello()
+                     if (udpService.pcAddress != null &&
+                         System.currentTimeMillis() - udpService.lastReceiveTime > CONNECTION_TIMEOUT_MS) {
+                         activeProtocol = ActiveProtocol.NONE
+@@ -493,6 +501,7 @@ class ConnectionManager @Inject constructor(
+                 },
+                 onConnected = {
+                     if (generation != transportGeneration) return@DsuService
++                    if (activeProtocol == ActiveProtocol.WIFI) return@DsuService
+                     activeProtocol = ActiveProtocol.EMOTION
+                     _connectionState.value = _connectionState.value.copy(
+                         connected = true,
+@@ -722,6 +731,7 @@ class ConnectionManager @Inject constructor(
+     }
+ 
+     private fun handleServerToClient(msg: ServerToClient) {
++        if (activeProtocol == ActiveProtocol.WIFI && (msg.hasServerHello() || msg.hasCompactFrame() || msg.hasMouseReceipt())) wifiHelloConfirmed = true
+         if (msg.payloadCase == ServerToClient.PayloadCase.DISCONNECT || activeProtocol != ActiveProtocol.WIFI) {
+             val generation = transportGeneration
+             scope.launch {
+@@ -785,6 +795,7 @@ class ConnectionManager @Inject constructor(
+ 
+     private fun processServerToClientPayload(msg: ServerToClient) {
+         when (msg.payloadCase) {
++            ServerToClient.PayloadCase.MOUSE_RECEIPT -> if (activeProtocol == ActiveProtocol.WIFI) _mouseReceipt.value = msg.mouseReceipt
+             ServerToClient.PayloadCase.COMPACT_FRAME -> {
+                 val cf = msg.compactFrame
+                 val rumbleLow = if (cf.hasVibration()) cf.vibration.largeMotor.toInt() else 0
+@@ -917,6 +928,8 @@ class ConnectionManager @Inject constructor(
+         // Reset physical holds on the UI thread before enabling the new channel.
+         onInputSessionReset?.invoke()
+         inputSession.invalidate(primeWithNeutral = true)
++        wifiHelloConfirmed = false
++        _mouseReceipt.value = null
+         activeProtocol = ActiveProtocol.WIFI
+         udpService.setConnected(true)
+         stopAutoReconnect()
+@@ -958,6 +971,7 @@ class ConnectionManager @Inject constructor(
+     private fun buildDeviceHello(): ClientToServer {
+         val hello = Hello.newBuilder()
+             .setProtocolVersion(1)
++            .setRequestMouseReceipts(_settings.value.connectionMode == ConnectionMode.WIFI)
+             .setDeviceName(getRealDeviceName())
+             .setMacAddress(getDeviceId())
+             .build()
+diff --git a/android/src/main/java/com/zyz4/gkme/service/UdpService.kt b/android/src/main/java/com/zyz4/gkme/service/UdpService.kt
+index aeeae5b..c4ef1a7 100644
+--- a/android/src/main/java/com/zyz4/gkme/service/UdpService.kt
++++ b/android/src/main/java/com/zyz4/gkme/service/UdpService.kt
+@@ -36,8 +36,8 @@ class UdpService {
+     private var broadcastJobs = mutableListOf<Job>()
+     private var receiveJobs = mutableListOf<Job>()
+     @Volatile private var generation = 0L
+-    @Volatile var pcAddress: InetSocketAddress? = null
+-        private set
++    @Volatile private var routes = WifiInputRoutes()
++    val pcAddress: InetSocketAddress? get() = routes.current?.peer
+     @Volatile var lastReceiveTime: Long = 0
+     @Volatile private var connected = false
+ 
+@@ -96,7 +96,8 @@ class UdpService {
+         onMessage: ((ServerToClient) -> Unit)?,
+         keepPcAddress: Boolean,
+     ) {
+-        val savedPc = pcAddress
++        val saved = routes.current
++        val savedAddress = saved?.socket?.localAddress
+         stop()
+         portInUse = false
+         this.onMessage = onMessage
+@@ -108,6 +109,9 @@ class UdpService {
+                 val bindAddr = InetAddress.getByName(localIp)
+                 val socket = DatagramSocket(PORT, bindAddr).also { configureSocket(it) }
+                 sockets.add(socket)
++                if (keepPcAddress && saved != null && socket.localAddress == savedAddress) {
++                    routes.remember(WifiInputRoute(socket, saved.peer))
++                }
+                 if (deviceName != null && macAddress != null) {
+                     startBroadcastForSocket(socket, deviceName, macAddress)
+                 }
+@@ -130,11 +134,11 @@ class UdpService {
+                 android.util.Log.e("UdpService", "Port $PORT is already in use, another instance may be running")
+             } catch (_: Exception) {}
+         }
+-        if (keepPcAddress) pcAddress = savedPc
++        portInUse = sockets.isEmpty() && portInUse
+     }
+ 
+     fun clearPcAddress() {
+-        pcAddress = null
++        routes.reset()
+     }
+ 
+     fun stop() {
+@@ -148,97 +152,35 @@ class UdpService {
+             try { s.close() } catch (_: Exception) {}
+         }
+         sockets.clear()
+-        pcAddress = null
++        routes = WifiInputRoutes()
+         lastReceiveTime = 0
+     }
+ 
+-    suspend fun sendGamepadInput(input: GamepadInput) {
+-        if (pcAddress == null) return
++    private suspend fun send(type: Byte, payload: ByteArray) {
++        val route = routes.current ?: return
+         withContext(Dispatchers.IO) {
+-            try {
+-                val payload = input.toByteArray()
+-                val data = ByteArray(1 + payload.size).also {
+-                    it[0] = TYPE_GAMEPAD_INPUT
+-                    payload.copyInto(it, 1)
+-                }
+-                for (socket in sockets) {
+-                    try {
+-                        val dp = DatagramPacket(data, data.size, pcAddress)
+-                        socket.send(dp)
+-                    } catch (_: Exception) {}
+-                }
+-            } catch (_: Exception) {}
++            if (route !== routes.current || route.socket.isClosed) return@withContext
++            try { route.send(type, payload) } catch (_: java.io.IOException) {
++                // The watchdog handles interface loss. Never replay a relative move.
++            }
+         }
+     }
+ 
+-    suspend fun sendClientToServer(msg: ClientToServer) {
+-        if (pcAddress == null) return
+-        withContext(Dispatchers.IO) {
+-            try {
+-                val payload = msg.toByteArray()
+-                val data = ByteArray(1 + payload.size).also {
+-                    it[0] = TYPE_CLIENT_TO_SERVER
+-                    payload.copyInto(it, 1)
+-                }
+-                for (socket in sockets) {
+-                    try {
+-                        val dp = DatagramPacket(data, data.size, pcAddress)
+-                        socket.send(dp)
+-                    } catch (_: Exception) {}
+-                }
+-            } catch (_: Exception) {}
+-        }
+-    }
++    suspend fun sendGamepadInput(input: GamepadInput) =
++        send(TYPE_GAMEPAD_INPUT, input.toByteArray())
+ 
+-    suspend fun sendKeyboardReport(
+-        modifier: Byte,
+-        keys: ByteArray,
+-    ) {
+-        if (pcAddress == null) {
+-            android.util.Log.d("UdpService", "sendKeyboardReport: pcAddress is null, skipping")
+-            return
+-        }
+-        withContext(Dispatchers.IO) {
+-            try {
+-                val pressedList = mutableListOf<Int>()
+-                for (i in keys.indices) {
+-                    if (keys[i].toInt() != 0) {
+-                        pressedList.add(keys[i].toInt() and 0xFF)
+-                    }
+-                }
+-                if (pressedList.isEmpty() && modifier.toInt() == 0) {
+-                    android.util.Log.d("UdpService", "sendKeyboardReport: empty report, skipping")
+-                    return@withContext
+-                }
+-                android.util.Log.d("UdpService", "sendKeyboardReport: pressed=${pressedList.joinToString()}, mod=${modifier.toInt() and 0xFF}")
+-                val builder = GamepadInput.newBuilder()
+-                for (sc in pressedList) {
+-                    builder.addPressedScanCodes(sc)
+-                }
+-                builder.setKeyboardModifiers(modifier.toInt() and 0xFF)
+-                val gamepadInput = builder.build()
+-                val payload = gamepadInput.toByteArray()
+-                val data = ByteArray(1 + payload.size).also {
+-                    it[0] = TYPE_GAMEPAD_INPUT
+-                    payload.copyInto(it, 1)
+-                }
+-                for (socket in sockets) {
+-                    try {
+-                        val dp = DatagramPacket(data, data.size, pcAddress)
+-                        socket.send(dp)
+-                        android.util.Log.d("UdpService", "sendKeyboardReport: sent ${data.size} bytes to ${pcAddress}")
+-                    } catch (e: Exception) {
+-                        android.util.Log.e("UdpService", "sendKeyboardReport: send error", e)
+-                    }
+-                }
+-            } catch (e: Exception) {
+-                android.util.Log.e("UdpService", "sendKeyboardReport: error", e)
+-            }
+-        }
++    suspend fun sendClientToServer(msg: ClientToServer) =
++        send(TYPE_CLIENT_TO_SERVER, msg.toByteArray())
++
++    suspend fun sendKeyboardReport(modifier: Byte, keys: ByteArray) {
++        val input = GamepadInput.newBuilder().setKeyboardModifiers(modifier.toInt() and 255)
++        for (key in keys) if (key.toInt() != 0) input.addPressedScanCodes(key.toInt() and 255)
++        sendGamepadInput(input.build())
+     }
+ 
+     private fun startReceiveLoopForSocket(socket: DatagramSocket) {
+         val socketGeneration = generation
++        val receiverRoutes = routes
+         val callback = onMessage
+         val job = CoroutineScope(Dispatchers.IO).launch {
+             // The receive loop blocks on socket.receive(), so it only consumes CPU when
+@@ -253,15 +195,17 @@ class UdpService {
+                     val dp = DatagramPacket(buf, buf.size)
+                     socket.receive(dp)
+                     if (socketGeneration != generation) break
+-                    lastReceiveTime = System.currentTimeMillis()
+                     val len = dp.length
+                     if (len < 1) continue
+                     val type = buf[0]
+                     val payload = buf.copyOfRange(1, len)
+                     when (type) {
+                         TYPE_SERVER_TO_CLIENT -> {
+-                            pcAddress = InetSocketAddress(dp.address, PORT)
+                             val msg = ServerToClient.parseFrom(payload)
++                            if (dp.port != PORT || msg.payloadCase == ServerToClient.PayloadCase.PAYLOAD_NOT_SET) continue
++                            val route = WifiInputRoute(socket, InetSocketAddress(dp.address, PORT))
++                            if (socketGeneration != generation || !receiverRoutes.accept(route, msg.hasServerHello())) continue
++                            lastReceiveTime = System.currentTimeMillis()
+                             callback?.invoke(msg)
+                         }
+                     }
+diff --git a/android/src/main/java/com/zyz4/gkme/service/WifiInputRoute.kt b/android/src/main/java/com/zyz4/gkme/service/WifiInputRoute.kt
+new file mode 100644
+index 0000000..2701fbf
+--- /dev/null
++++ b/android/src/main/java/com/zyz4/gkme/service/WifiInputRoute.kt
+@@ -0,0 +1,37 @@
++package com.zyz4.gkme.service
++
++import java.net.DatagramPacket
++import java.net.DatagramSocket
++import java.net.InetSocketAddress
++
++/** The desktop indexes a session by the phone IP it connected to. Keep its
++ * receiving socket and peer as a single immutable return route. */
++internal data class WifiInputRoute(val socket: DatagramSocket, val peer: InetSocketAddress) {
++    fun send(type: Byte, payload: ByteArray) {
++        val bytes = ByteArray(payload.size + 1)
++        bytes[0] = type
++        payload.copyInto(bytes, 1)
++        socket.send(DatagramPacket(bytes, bytes.size, peer))
++    }
++}
++
++internal class WifiInputRoutes {
++    @Volatile var current: WifiInputRoute? = null
++        private set
++    private var confirmed = false
++
++    @Synchronized fun accept(route: WifiInputRoute, hello: Boolean): Boolean {
++        if (confirmed) return current == route
++        if (!hello) return false
++        current = route
++        confirmed = true
++        return true
++    }
++
++    @Synchronized fun remember(candidate: WifiInputRoute) { if (current == null) current = candidate }
++
++    @Synchronized fun reset() {
++        confirmed = false
++        current = null
++    }
++}
+diff --git a/android/src/main/java/com/zyz4/gkme/view/GamepadLayout.kt b/android/src/main/java/com/zyz4/gkme/view/GamepadLayout.kt
+index 45a4284..94ef353 100644
+--- a/android/src/main/java/com/zyz4/gkme/view/GamepadLayout.kt
++++ b/android/src/main/java/com/zyz4/gkme/view/GamepadLayout.kt
+@@ -452,85 +452,12 @@ class GamepadLayout @JvmOverloads constructor(
+                     pointerDown(event, event.actionIndex)
+                     return true
+                 }
+-                MotionEvent.ACTION_MOVE -> {
+-                    if (touchSession.touchpadTarget != null) {
+-                        dispatchFilteredToTouchpad(touchSession.touchpadTarget!!, event)
+-                    }
+-                    if (touchSession.mousepadTarget != null) {
+-                        dispatchFilteredToTouchpad(touchSession.mousepadTarget!!, event, pointerIds = touchSession.mousepadPointerIds)
+-                    }
+-                    for ((pid, children) in touchSession.touchTargets.toMap()) {
+-                        val idx = event.findPointerIndex(pid)
+-                        if (idx >= 0) {
+-                            for (child in children) {
+-                                dispatchToChild(child, event, MotionEvent.ACTION_MOVE, idx)
+-                            }
+-                        }
+-                    }
+-                    return true
+-                }
+-                MotionEvent.ACTION_POINTER_UP -> {
+-                    if (touchSession.touchpadTarget != null) {
+-                        val idx = event.actionIndex
+-                        val liftedPid = event.getPointerId(idx)
+-                        if (liftedPid in touchSession.touchpadPointerIds) {
+-                            dispatchFilteredToTouchpad(touchSession.touchpadTarget!!, event, listOf(idx))
+-                        }
+-                    }
+-                    if (touchSession.mousepadTarget != null) {
+-                        val idx = event.actionIndex
+-                        val liftedPid = event.getPointerId(idx)
+-                        if (liftedPid in touchSession.mousepadPointerIds) {
+-                            dispatchFilteredToTouchpad(touchSession.mousepadTarget!!, event, listOf(idx), touchSession.mousepadPointerIds)
+-                        }
+-                    }
+-                    pointerUp(event, event.actionIndex)
+-                    return true
+-                }
+-                MotionEvent.ACTION_UP -> {
+-                    if (touchSession.touchpadTarget != null) {
+-                        dispatchFilteredToTouchpad(touchSession.touchpadTarget!!, event)
+-                        touchSession.touchpadTarget = null
+-                    }
+-                    touchSession.touchpadPointerIds.clear()
+-                    if (touchSession.mousepadTarget != null) {
+-                        dispatchFilteredToTouchpad(touchSession.mousepadTarget!!, event, pointerIds = touchSession.mousepadPointerIds)
+-                        touchSession.mousepadTarget = null
+-                    }
+-                    touchSession.mousepadPointerIds.clear()
+-                    for ((_, children) in touchSession.touchTargets.toMap()) {
+-                        for (child in children) {
+-                            dispatchToChild(child, event, MotionEvent.ACTION_UP, 0)
+-                        }
+-                    }
++                MotionEvent.ACTION_MOVE -> dispatchTracked(event, MotionEvent.ACTION_MOVE)
++                MotionEvent.ACTION_POINTER_UP -> pointerUp(event, event.actionIndex)
++                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
++                    dispatchTracked(event, event.actionMasked)
+                     resetForceFollowFinger()
+                     touchSession.touchTargets.clear()
+-                    return true
+-                }
+-                MotionEvent.ACTION_CANCEL -> {
+-                    if (touchSession.touchpadTarget != null) {
+-                        dispatchFilteredToTouchpad(touchSession.touchpadTarget!!, event)
+-                        touchSession.touchpadTarget = null
+-                    }
+-                    touchSession.touchpadPointerIds.clear()
+-                    if (touchSession.mousepadTarget != null) {
+-                        dispatchFilteredToTouchpad(touchSession.mousepadTarget!!, event, pointerIds = touchSession.mousepadPointerIds)
+-                        touchSession.mousepadTarget = null
+-                    }
+-                    touchSession.mousepadPointerIds.clear()
+-                    for ((_, children) in touchSession.touchTargets) {
+-                        for (child in children) {
+-                            val ev = MotionEvent.obtain(
+-                                event.downTime, event.eventTime,
+-                                MotionEvent.ACTION_CANCEL, 0f, 0f, 0
+-                            )
+-                            child.dispatchTouchEvent(ev)
+-                            ev.recycle()
+-                        }
+-                    }
+-                    resetForceFollowFinger()
+-                    touchSession.touchTargets.clear()
+-                    return true
+                 }
+             }
+             return true
+@@ -645,9 +572,7 @@ class GamepadLayout @JvmOverloads constructor(
+                 val regularChildren = children.filter { getButtonId(it) !in swipeTriggerIds }
+                 if (regularChildren.isNotEmpty()) {
+                     touchSession.touchTargets[pid] = regularChildren.toMutableList()
+-                    for (child in regularChildren) {
+-                        dispatchToChild(child, event, MotionEvent.ACTION_DOWN, 0)
+-                    }
++                    dispatchTracked(event, MotionEvent.ACTION_DOWN, pid)
+                 }
+                 val result = runSwipeEvaluation(event)
+                 applySwipeResult(result, event)
+@@ -675,23 +600,14 @@ class GamepadLayout @JvmOverloads constructor(
+                 val regularChildren = children.filter { getButtonId(it) !in swipeTriggerIds }
+                 if (regularChildren.isNotEmpty()) {
+                     touchSession.touchTargets[pid] = regularChildren.toMutableList()
+-                    for (child in regularChildren) {
+-                        dispatchToChild(child, event, MotionEvent.ACTION_DOWN, idx)
+-                    }
++                    dispatchTracked(event, MotionEvent.ACTION_DOWN, pid)
+                 }
+                 val result = runSwipeEvaluation(event)
+                 applySwipeResult(result, event)
+                 return true
+             }
+             MotionEvent.ACTION_MOVE -> {
+-                for ((pid, children) in touchSession.touchTargets.toMap()) {
+-                    val idx = event.findPointerIndex(pid)
+-                    if (idx >= 0) {
+-                        for (child in children) {
+-                            dispatchToChild(child, event, MotionEvent.ACTION_MOVE, idx)
+-                        }
+-                    }
+-                }
++                dispatchTracked(event, MotionEvent.ACTION_MOVE)
+                 val result = runSwipeEvaluation(event)
+                 applySwipeResult(result, event)
+                 return true
+@@ -699,17 +615,7 @@ class GamepadLayout @JvmOverloads constructor(
+             MotionEvent.ACTION_POINTER_UP -> {
+                 val idx = event.actionIndex
+                 val pid = event.getPointerId(idx)
+-                val children = touchSession.touchTargets.remove(pid)
+-                if (children != null) {
+-                    for (child in children) {
+-                        dispatchToChild(child, event, MotionEvent.ACTION_UP, idx)
+-                        when (child) {
+-                            is JoystickView -> child.forceFollowFinger = false
+-                            is DpadPadView -> child.forceFollowFinger = false
+-                            is CustomKeypadView -> child.forceFollowFinger = false
+-                        }
+-                    }
+-                }
++                pointerUp(event, idx)
+                 // Build a filtered RawTouchEvent without the lifted pointer
+                 val raw = event.toRawEvent()
+                 val filteredPointers = raw.pointers.filter { it.id != pid }
+@@ -723,21 +629,7 @@ class GamepadLayout @JvmOverloads constructor(
+                 return true
+             }
+             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+-                val terminalAction = if (event.actionMasked == MotionEvent.ACTION_UP) {
+-                    MotionEvent.ACTION_UP
+-                } else {
+-                    MotionEvent.ACTION_CANCEL
+-                }
+-                for ((_, children) in touchSession.touchTargets) {
+-                    for (child in children) {
+-                        val ev = MotionEvent.obtain(
+-                            event.downTime, event.eventTime,
+-                            terminalAction, 0f, 0f, 0
+-                        )
+-                        child.dispatchTouchEvent(ev)
+-                        ev.recycle()
+-                    }
+-                }
++                dispatchTracked(event, event.actionMasked)
+                 touchSession.touchTargets.clear()
+                 resetForceFollowFinger()
+                 // Release all active swipe buttons
+@@ -795,50 +687,36 @@ class GamepadLayout @JvmOverloads constructor(
+             if (tryFollowAreaOverlapTrigger(x, y, pid, event, idx)) return
+         }
+ 
+-        val tp = children.firstOrNull { getButtonId(it) == "touchpad" }
+-        if (tp != null) {
+-            touchSession.touchpadTarget = tp
+-            touchSession.touchpadPointerIds.add(pid)
+-            dispatchFilteredToTouchpad(tp, event)
+-            val otherChildren = children.filter { it != tp }
+-            if (otherChildren.isNotEmpty()) {
+-                touchSession.touchTargets[pid] = otherChildren.toMutableList()
+-                for (child in otherChildren) {
+-                    dispatchToChild(child, event, MotionEvent.ACTION_DOWN, idx)
+-                }
+-            }
+-            return
+-        }
++        touchSession.touchTargets[pid] = children.toMutableList()
++        dispatchTracked(event, MotionEvent.ACTION_DOWN, pid)
++    }
+ 
+-        val mp = children.firstOrNull { getButtonId(it)?.startsWith("mousepad") == true }
+-        if (mp != null) {
+-            // Mousepad needs full multi-touch events so two-finger gestures
+-            // (scroll / right-click) work. Route it like the touchpad via the
+-            // pointer-preserving dispatcher instead of the single-pointer one.
+-            touchSession.mousepadTarget = mp
+-            touchSession.mousepadPointerIds.add(pid)
+-            dispatchFilteredToTouchpad(mp, event, pointerIds = touchSession.mousepadPointerIds)
+-            val otherChildren = children.filter { it != mp }
+-            if (otherChildren.isNotEmpty()) {
+-                touchSession.touchTargets[pid] = otherChildren.toMutableList()
+-                for (child in otherChildren) {
+-                    dispatchToChild(child, event, MotionEvent.ACTION_DOWN, idx)
++    // Touchpads receive a single multi-contact event in their own coordinate
++    // space. Other controls keep their existing per-pointer event stream.
++    private fun dispatchTracked(event: MotionEvent, action: Int, changed: Int? = null) {
++        val pads = mutableMapOf<View, MutableSet<Int>>()
++        for ((pid, children) in touchSession.touchTargets.toMap()) {
++            val index = event.findPointerIndex(pid)
++            for (child in children) {
++                val id = getButtonId(child)
++                if (id?.startsWith("touchpad") == true || id?.startsWith("mousepad") == true) {
++                    pads.getOrPut(child) { mutableSetOf() }.add(pid)
++                } else if ((changed == null || changed == pid) && (index >= 0 || action == MotionEvent.ACTION_CANCEL)) {
++                    dispatchToChild(child, event, action, index.coerceAtLeast(0))
+                 }
+             }
+-            return
+         }
+-        touchSession.touchTargets[pid] = children.toMutableList()
+-        for (child in children) {
+-            dispatchToChild(child, event, MotionEvent.ACTION_DOWN, idx)
++        for ((pad, ids) in pads) {
++            if (changed == null || changed in ids) GamepadTouchDispatchUtils.dispatchFilteredToTouchpad(pad, event, ids)
+         }
+     }
+ 
+     private fun pointerUp(event: MotionEvent, idx: Int) {
+         val pid = event.getPointerId(idx)
++        dispatchTracked(event, MotionEvent.ACTION_UP, pid)
+         val children = touchSession.touchTargets.remove(pid)
+         if (children != null) {
+             for (child in children) {
+-                dispatchToChild(child, event, MotionEvent.ACTION_UP, idx)
+                 when (child) {
+                     is JoystickView -> child.forceFollowFinger = false
+                     is DpadPadView -> child.forceFollowFinger = false
+@@ -846,26 +724,6 @@ class GamepadLayout @JvmOverloads constructor(
+                 }
+             }
+         }
+-        touchSession.touchpadPointerIds.remove(pid)
+-        if (touchSession.touchpadPointerIds.isEmpty()) {
+-            touchSession.touchpadTarget = null
+-        }
+-        touchSession.mousepadPointerIds.remove(pid)
+-        if (touchSession.mousepadPointerIds.isEmpty()) {
+-            touchSession.mousepadTarget = null
+-        }
+-    }
+-
+-    /** Deliver only touchpad-originated pointers to the touchpad child.
+-     *  When [indices] is given, only those pointer indices are included;
+-     *  otherwise all pointers whose ID is in [touchSession.touchpadPointerIds] are included. */
+-    private fun dispatchFilteredToTouchpad(
+-        child: View,
+-        event: MotionEvent,
+-        indices: List<Int>? = null,
+-        pointerIds: Set<Int> = touchSession.touchpadPointerIds,
+-    ) {
+-        GamepadTouchDispatchUtils.dispatchFilteredToTouchpad(child, event, pointerIds, indices)
+     }
+ 
+     private fun dispatchToChild(child: View, event: MotionEvent, action: Int, pointerIdx: Int) {
+diff --git a/android/src/main/java/com/zyz4/gkme/view/GamepadTouchDispatchUtils.kt b/android/src/main/java/com/zyz4/gkme/view/GamepadTouchDispatchUtils.kt
+index 738aa53..1abd37c 100644
+--- a/android/src/main/java/com/zyz4/gkme/view/GamepadTouchDispatchUtils.kt
++++ b/android/src/main/java/com/zyz4/gkme/view/GamepadTouchDispatchUtils.kt
+@@ -9,18 +9,16 @@ object GamepadTouchDispatchUtils {
+         child: View,
+         event: MotionEvent,
+         touchpadPointerIds: Set<Int>,
+-        indices: List<Int>?,
+     ) {
+-        val include = indices ?: (0 until event.pointerCount).filter { event.getPointerId(it) in touchpadPointerIds }
+-        if (include.isEmpty()) return
+-
+-        if (include.size == event.pointerCount) {
+-            val ev = MotionEvent.obtain(event)
+-            ev.offsetLocation(-child.left.toFloat(), -child.top.toFloat())
+-            child.dispatchTouchEvent(ev)
+-            ev.recycle()
++        val include = (0 until event.pointerCount).filter { event.getPointerId(it) in touchpadPointerIds }
++        if (event.actionMasked == MotionEvent.ACTION_CANCEL || include.size == event.pointerCount) {
++            val copy = MotionEvent.obtain(event)
++            copy.offsetLocation(-child.left.toFloat(), -child.top.toFloat())
++            child.dispatchTouchEvent(copy)
++            copy.recycle()
+             return
+         }
++        if (include.isEmpty()) return
+ 
+         val props = Array(include.size) { i ->
+             MotionEvent.PointerProperties().also { event.getPointerProperties(include[i], it) }
+@@ -29,14 +27,7 @@ object GamepadTouchDispatchUtils {
+             MotionEvent.PointerCoords().also { event.getPointerCoords(include[i], it) }
+         }
+ 
+-        val rawAction = event.actionMasked
+-        val newAction = if (include.size == 1 && rawAction == MotionEvent.ACTION_POINTER_DOWN) {
+-            MotionEvent.ACTION_DOWN
+-        } else if (include.size == 1 && rawAction == MotionEvent.ACTION_POINTER_UP) {
+-            MotionEvent.ACTION_UP
+-        } else {
+-            rawAction
+-        }
++        val newAction = filteredAction(event.actionMasked, include.indexOf(event.actionIndex), include.size)
+ 
+         val ev = MotionEvent.obtain(
+             event.downTime, event.eventTime,
+@@ -52,6 +43,13 @@ object GamepadTouchDispatchUtils {
+         ev.recycle()
+     }
+ 
++    internal fun filteredAction(action: Int, index: Int, count: Int): Int {
++        if (action != MotionEvent.ACTION_POINTER_DOWN && action != MotionEvent.ACTION_POINTER_UP) return action
++        if (index < 0) return MotionEvent.ACTION_MOVE
++        if (count == 1) return if (action == MotionEvent.ACTION_POINTER_DOWN) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_UP
++        return action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
++    }
++
+     fun dispatchToChild(
+         child: View,
+         event: MotionEvent,
+diff --git a/android/src/main/java/com/zyz4/gkme/view/GamepadTouchSession.kt b/android/src/main/java/com/zyz4/gkme/view/GamepadTouchSession.kt
+index 1d43834..bca02b9 100644
+--- a/android/src/main/java/com/zyz4/gkme/view/GamepadTouchSession.kt
++++ b/android/src/main/java/com/zyz4/gkme/view/GamepadTouchSession.kt
+@@ -11,14 +11,6 @@ class TouchSession {
+ 
+     var touchTargets: MutableMap<Int, MutableList<View>> = mutableMapOf()
+ 
+-    var touchpadTarget: View? = null
+-
+-    var touchpadPointerIds: MutableSet<Int> = mutableSetOf()
+-
+-    var mousepadTarget: View? = null
+-
+-    var mousepadPointerIds: MutableSet<Int> = mutableSetOf()
+-
+     var activeSwipeButtons: MutableMap<String, View> = mutableMapOf()
+ 
+     companion object {
+@@ -27,10 +19,6 @@ class TouchSession {
+ 
+     fun clear() {
+         touchTargets.clear()
+-        touchpadTarget = null
+-        touchpadPointerIds.clear()
+-        mousepadTarget = null
+-        mousepadPointerIds.clear()
+         activeSwipeButtons.clear()
+     }
+ }
+\ No newline at end of file
+diff --git a/android/src/main/proto/gamepad_state.proto b/android/src/main/proto/gamepad_state.proto
+index 517310c..03808c8 100644
+--- a/android/src/main/proto/gamepad_state.proto
++++ b/android/src/main/proto/gamepad_state.proto
+@@ -29,6 +29,7 @@ message Hello {
+   string device_name = 2;
+   uint32 controller_index = 4;
+   string mac_address = 5;
++  bool request_mouse_receipts = 31;
+ }
+ 
+ message GamepadInput {
+@@ -97,6 +98,7 @@ message ServerToClient {
+     LedState led_state = 9;
+     TestTone test_tone = 10;
+     HdRumble hd_rumble = 12;
++    MouseReceipt mouse_receipt = 13;
+   }
+ }
+ 
+@@ -145,6 +147,20 @@ message AudioFrame {
+   bytes pcm = 6;
+ }
+ 
++// Cumulative mouse reports for an explicitly connected YanYi controller.
++message MouseReceipt {
++  uint32 received_moves = 1;
++  uint32 received_down = 2;
++  uint32 received_up = 3;
++  uint32 submitted_moves = 4;
++  uint32 submitted_down = 5;
++  uint32 submitted_up = 6;
++  bool gamepad_ready = 7;
++  bool mouse_ready = 8;
++  uint32 waiting_reports = 9;
++  uint32 discarded_reports = 10;
++}
++
+ message ServerHello {
+   uint32 protocol_version = 1;
+   string host_name = 2;
+diff --git a/android/src/main/res/layout/content_gamepad.xml b/android/src/main/res/layout/content_gamepad.xml
+index 2f0deb4..00fa53b 100644
+--- a/android/src/main/res/layout/content_gamepad.xml
++++ b/android/src/main/res/layout/content_gamepad.xml
+@@ -10,4 +10,23 @@
+         android:layout_width="match_parent"
+         android:layout_height="match_parent" />
+ 
++    <Button
++        android:id="@+id/yanYiConnection"
++        android:layout_width="wrap_content"
++        android:layout_height="40dp"
++        android:layout_gravity="top|center_horizontal"
++        android:background="?android:attr/selectableItemBackground"
++        android:text="连接与驱动"
++        android:textColor="#EEEEEE"
++        android:textSize="13sp" />
++
++    <Button
++        android:id="@+id/returnToYanYiChat"
++        android:layout_width="wrap_content"
++        android:layout_height="40dp"
++        android:layout_gravity="bottom|center_horizontal"
++        android:background="?android:attr/selectableItemBackground"
++        android:text="返回会话"
++        android:textColor="#EEEEEE"
++        android:textSize="13sp" />
+ </FrameLayout>
+diff --git a/android/src/main/res/layout/content_settings.xml b/android/src/main/res/layout/content_settings.xml
+index 90236b8..1a5dee5 100644
+--- a/android/src/main/res/layout/content_settings.xml
++++ b/android/src/main/res/layout/content_settings.xml
+@@ -1718,6 +1718,37 @@
+                         android:text="@string/i18n_this_device" />
+                 </LinearLayout>
+ 
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="手柄触摸板用途（Wi-Fi / USB 控制电脑）"
++                    android:textColor="@color/text_primary" />
++
++                <RadioGroup
++                    android:id="@+id/yanYiTouchpadOutput"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:orientation="vertical">
++                    <RadioButton android:id="@+id/yanYiMouse" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="桌面鼠标手势" />
++                    <RadioButton android:id="@+id/yanYiGamepad" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="手柄原生触点（游戏）" />
++                    <RadioButton android:id="@+id/yanYiPrecision" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Windows 精确触摸板" />
++                </RadioGroup>
++
++                <TextView
++                    style="@style/GamepadHint"
++                    android:text="切换连接方式会断开当前手柄连接。蓝牙使用鼠标手势。精确触摸板需要电脑驱动，可在电脑端「连接与驱动」中检测。"
++                    android:layout_marginBottom="12dp" />
++
++                <TextView
++                    android:id="@+id/yanYiMouseReceipt" style="@style/GamepadHint"
++                    android:layout_marginBottom="8dp" android:visibility="gone" />
++
++                <Button
++                    android:id="@+id/yanYiDriverCheck"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:text="检测已连接电脑的驱动" />
++
+                 <!-- 连接方式说明（WiFi / USB / 蓝牙动态切换） -->
+                 <TextView
+                     android:id="@+id/tvConnectionModeHint"
+diff --git a/android/src/test/java/com/zyz4/gkme/input/LanPadDeliveryTest.kt b/android/src/test/java/com/zyz4/gkme/input/LanPadDeliveryTest.kt
+new file mode 100644
+index 0000000..7ef921c
+--- /dev/null
++++ b/android/src/test/java/com/zyz4/gkme/input/LanPadDeliveryTest.kt
+@@ -0,0 +1,73 @@
++package com.zyz4.gkme.input
++
++import com.zyz4.gkme.proto.GamepadInput
++import com.zyz4.gkme.service.WifiInputRoute
++import com.zyz4.gkme.service.WifiInputRoutes
++import java.net.DatagramPacket
++import java.net.DatagramSocket
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import org.junit.Assert.*
++import org.junit.Test
++
++class LanPadDeliveryTest {
++    @Test fun slopKeepsTapJitterAndPreservesTheLastFingerDisplacement() {
++        val gate = PadMotionGate()
++        val moves = mutableListOf<Pair<Float, Float>>()
++        val emit = { x: Float, y: Float -> moves.add(x to y); Unit }
++        gate.add(2f, -1f, 4f, emit)
++        gate.add(-2f, 1f, 4f, emit)
++        assertFalse(gate.moved)
++        assertTrue(moves.isEmpty())
++        gate.reset()
++        gate.add(3f, 0f, 4f, emit)
++        gate.add(3f, -1f, 4f, emit)
++        assertEquals(listOf(6f to -1f), moves)
++        gate.reset()
++        gate.add(-5f, 2f, 4f, emit)
++        assertEquals(-5f to 2f, moves.last())
++    }
++
++    @Test fun acceptedSocketCarriesRelativeMovementAndBothTapEdgesToThePc() {
++        val loopback = InetAddress.getByName("127.0.0.1")
++        DatagramSocket(0, loopback).use { pc ->
++            pc.soTimeout = 1500
++            DatagramSocket(0, loopback).use { phone ->
++                DatagramSocket(0, loopback).use { other ->
++                    val peer = InetSocketAddress(loopback, pc.localPort)
++                    val route = WifiInputRoute(phone, peer)
++                    val alternate = WifiInputRoute(other, peer)
++                    val routes = WifiInputRoutes()
++                    assertFalse(routes.accept(alternate, hello = false))
++                    routes.remember(alternate)
++                    assertTrue(routes.accept(route, hello = true))
++                    assertFalse(routes.accept(alternate, hello = true))
++                    assertFalse(routes.accept(alternate, hello = false))
++                    val reports = InputReportQueue()
++                    val gate = PadMotionGate()
++                    gate.add(6f, 2f, 4f) { dx, dy ->
++                        reports.touchpadMotion(dx.toInt(), dy.toInt(), 0, 0)
++                    }
++                    reports.touchpadButtons(1)
++                    reports.touchpadButtons(0)
++                    val received = reports.drain().map { report ->
++                        val frame = GamepadInput.getDefaultInstance().withExternalInput(report, true)
++                        routes.current!!.send(0x02, frame.toByteArray())
++                        val packet = DatagramPacket(ByteArray(4096), 4096)
++                        pc.receive(packet)
++
++                        assertEquals(phone.localPort, packet.port)
++                        assertEquals(0x02, packet.data[0].toInt())
++                        GamepadInput.parseFrom(packet.data.copyOfRange(1, packet.length))
++                    }
++                    assertEquals(listOf(0, 1, 0), received.map { it.mouseButtons })
++                    assertEquals(listOf(6, 0, 0), received.map { it.mouseDx })
++                    assertEquals(listOf(2, 0, 0), received.map { it.mouseDy })
++                    routes.reset()
++                    assertNull(routes.current)
++                    assertTrue(routes.accept(alternate, hello = true))
++                }
++            }
++        }
++    }
++}
+diff --git a/android/src/test/java/com/zyz4/gkme/input/YanYiPadTest.kt b/android/src/test/java/com/zyz4/gkme/input/YanYiPadTest.kt
+new file mode 100644
+index 0000000..7b10139
+--- /dev/null
++++ b/android/src/test/java/com/zyz4/gkme/input/YanYiPadTest.kt
+@@ -0,0 +1,33 @@
++package com.zyz4.gkme.input
++
++import com.zyz4.gkme.YanYiTextFrame
++import org.junit.Assert.*
++import org.junit.Test
++
++class YanYiPadTest {
++    @Test fun shortClickSurvivesAWholeSendTickAndExternalDrag() {
++        val q = InputReportQueue()
++        q.mouse(MouseReport(2))
++        q.touchpadButtons(1); q.touchpadMotion(8,-6,0,0)
++        q.touchpadButtons(0)
++        val frames = q.drain().map { it.mouse }
++        assertEquals(listOf(2,3,2), frames.map { it.buttons })
++        assertEquals(8,frames.sumOf { it.dx }); assertEquals(-6,frames.sumOf { it.dy })
++        assertEquals(MouseReport(2),q.drain().single().mouse)
++    }
++    @Test fun motionAccumulatesAcrossSamplesAndResetsOnDisconnect() {
++        val q = InputReportQueue()
++        repeat(10) { q.touchpadMotion(3,-1,12,0) }
++        assertEquals(MouseReport(0,30,-10,120,0),q.drain().single().mouse)
++        assertEquals(MouseReport(0),q.drain().single().mouse)
++        q.touchpadButtons(1); q.reset(KeyboardReport())
++        assertEquals(MouseReport(0),q.drain().single().mouse)
++    }
++    @Test fun inputMethodUsesBoundedHidChordsWithCrc() {
++        val keys = YanYiTextFrame.keys("文".toByteArray(Charsets.UTF_8))
++        assertEquals(66,keys.first()); assertEquals(67,keys.last())
++        val bytes = keys.drop(1).dropLast(1).chunked(2).map { (hi,lo) -> (hi-4)*16+lo-4 }
++        assertEquals(listOf(3,0xe6,0x96,0x87), bytes.take(4))
++        assertEquals(6,bytes.size)
++    }
++}
+diff --git a/android/src/test/java/com/zyz4/gkme/view/FilteredTouchpadActionTest.kt b/android/src/test/java/com/zyz4/gkme/view/FilteredTouchpadActionTest.kt
+new file mode 100644
+index 0000000..e45f159
+--- /dev/null
++++ b/android/src/test/java/com/zyz4/gkme/view/FilteredTouchpadActionTest.kt
+@@ -0,0 +1,21 @@
++package com.zyz4.gkme.view
++
++import android.view.MotionEvent
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class FilteredTouchpadActionTest {
++    @Test fun liftingOneOfTwoFingersKeepsTheOtherContact() {
++        val up = MotionEvent.ACTION_POINTER_UP
++        assertEquals(up or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), GamepadTouchDispatchUtils.filteredAction(up, 1, 2))
++        assertEquals(up, GamepadTouchDispatchUtils.filteredAction(up, 0, 2))
++        assertEquals(MotionEvent.ACTION_UP, GamepadTouchDispatchUtils.filteredAction(up, 0, 1))
++    }
++
++    @Test fun gamepadButtonsDoNotBecomeTouchpadContacts() {
++        val down = MotionEvent.ACTION_POINTER_DOWN
++        assertEquals(MotionEvent.ACTION_MOVE, GamepadTouchDispatchUtils.filteredAction(down, -1, 2))
++        assertEquals(MotionEvent.ACTION_DOWN, GamepadTouchDispatchUtils.filteredAction(down, 0, 1))
++        assertEquals(down or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), GamepadTouchDispatchUtils.filteredAction(down, 1, 2))
++    }
++}

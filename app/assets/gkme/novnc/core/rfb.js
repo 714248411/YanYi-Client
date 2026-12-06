@@ -198,6 +198,7 @@ export default class RFB extends EventTargetMixin {
         // Gesture state
         this._gestureLastTapTime = null;
         this._gestureFirstDoubleTapEv = null;
+        this.touchDoubleTap = null;
         this._gestureLastMagnitudeX = 0;
         this._gestureLastMagnitudeY = 0;
 
@@ -1296,14 +1297,19 @@ export default class RFB extends EventTargetMixin {
         // If the user quickly taps multiple times we assume they meant to
         // hit the same spot, so slightly adjust coordinates
 
-        if ((this._gestureLastTapTime !== null) &&
-            ((Date.now() - this._gestureLastTapTime) < DOUBLE_TAP_TIMEOUT) &&
+        const tuning = this.touchDoubleTap;
+        const snap = tuning ? bmask === 1 : !(Number(this._canvas.dataset.yanyiZoom) > 1);
+        const now = performance.now();
+        let paired = false;
+        if (snap && (this._gestureLastTapTime !== null) &&
+            ((now - this._gestureLastTapTime) <= (tuning?.timeout ?? DOUBLE_TAP_TIMEOUT)) &&
             (this._gestureFirstDoubleTapEv.detail.type === ev.detail.type)) {
             let dx = this._gestureFirstDoubleTapEv.detail.clientX - ev.detail.clientX;
             let dy = this._gestureFirstDoubleTapEv.detail.clientY - ev.detail.clientY;
             let distance = Math.hypot(dx, dy);
 
-            if (distance < DOUBLE_TAP_THRESHOLD) {
+            if (distance < (tuning?.distance ?? DOUBLE_TAP_THRESHOLD)) {
+                paired = true;
                 pos = clientToElement(this._gestureFirstDoubleTapEv.detail.clientX,
                                       this._gestureFirstDoubleTapEv.detail.clientY,
                                       this._canvas);
@@ -1313,7 +1319,7 @@ export default class RFB extends EventTargetMixin {
         } else {
             this._gestureFirstDoubleTapEv = ev;
         }
-        this._gestureLastTapTime = Date.now();
+        this._gestureLastTapTime = tuning && (paired || !snap) ? null : now;
 
         this._fakeMouseMove(this._gestureFirstDoubleTapEv, pos.x, pos.y);
         this._handleMouseButton(pos.x, pos.y, bmask);
@@ -1447,6 +1453,11 @@ export default class RFB extends EventTargetMixin {
                 break;
 
             case 'gestureend':
+                if (ev.detail.cancelled) {
+                    this._viewportDragging = false;
+                    if (this._mouseButtonMask) this._handleMouseButton(pos.x, pos.y, 0);
+                    break;
+                }
                 switch (ev.detail.type) {
                     case 'onetap':
                     case 'twotap':

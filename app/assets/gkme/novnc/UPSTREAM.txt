@@ -1,5 +1,6 @@
 noVNC v1.6.0
 https://github.com/novnc/noVNC
 Commit: a8dfd6a3ea3c74244f5ebdaa5a7f1023007a7820
-Local change: core/util/element.js adds quarter-turn coordinate conversion for the YanYi viewer.
+Local change: core/util/element.js inverts the YanYi viewer's quarter-turn rotation and outer zoom before noVNC framebuffer scaling.
+Local change: core/input/gesturehandler.js exposes moveThreshold (upstream default 50 px); the viewer opts into 12 px for responsive phone gestures.
 The remote transport adapter and YanYi UI are separate from upstream.

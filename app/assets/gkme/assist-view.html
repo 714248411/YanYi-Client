@@ -1,41 +1,112 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>言易远程协助</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#191919;color:#eee;font:14px system-ui;height:100dvh;overflow:hidden}
-button,select{font:inherit;padding:9px 12px;color:#eee;background:#363636;border:1px solid #555;border-radius:6px;cursor:pointer}
-button:disabled{opacity:.5;cursor:wait}button:focus-visible,select:focus-visible{outline:2px solid #4da2d4}
-main{display:flex;height:100%;min-height:0}#viewport{position:relative;flex:1;min-width:0;overflow:hidden;background:#111}
-#remote{position:absolute;left:50%;top:50%;transform-origin:center}
-#message{position:absolute;inset:45% 12px auto;text-align:center;pointer-events:none;color:#ccc}
-aside{width:260px;flex-shrink:0;display:flex;flex-direction:column;background:#282828;border-left:1px solid #444;padding:14px;gap:12px}
-aside.editing{width:clamp(420px,48vw,760px)}body.pad-only aside{width:100%;flex:1}
-header{display:flex;justify-content:space-between;align-items:center;font-size:17px;font-weight:600}h2{font-size:14px;margin:5px 0 0;color:#ccc}
-.row{display:flex;gap:8px;align-items:center}.row>*{min-width:0}.row button,.row select{flex:1}.choices{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-label{display:flex;align-items:center;gap:8px}input[type=checkbox]{width:17px;height:17px;accent-color:#238cc3}small{color:#aaa;line-height:1.5}
-iframe{border:1px solid #494949;background:#202020;min-height:220px;flex:1;width:100%;border-radius:6px}
-#settings-open{position:absolute;right:10px;bottom:max(10px,env(safe-area-inset-bottom));z-index:4;background:#282828bd}
-[hidden]{display:none!important}#pad[hidden]{display:block!important;position:fixed;left:-10000px;top:0;width:960px;height:540px;visibility:hidden;pointer-events:none}#settings-close{display:none}output{font-size:12px;color:#aaa;font-variant-numeric:tabular-nums}
-@media(max-width:650px){aside,aside.editing{position:absolute;right:0;top:0;bottom:0;width:min(94vw,480px);z-index:6;box-shadow:-12px 0 35px #0008;padding:12px;padding-top:max(12px,env(safe-area-inset-top))}#settings-close{display:block}aside.mobile-closed{visibility:hidden;transform:translateX(100%);pointer-events:none}body.pad-only #viewport{display:block!important}}
-#fps-dock{position:fixed;inset:0;z-index:5;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#fps-handle{position:absolute;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;min-width:124px;height:34px;padding:5px 12px;border:1px solid #ffffff18;border-radius:0 0 15px 15px;background:rgba(16,20,18,.46);color:#eee;font:12px system-ui;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px #0002}
-#fps-menu{position:absolute;pointer-events:auto;display:flex;gap:4px;padding:6px;background:rgba(25,29,27,.92);border:1px solid #ffffff26;border-radius:12px}
-#fps-menu button{font-size:13px;padding:8px 12px}#fps-menu button[aria-pressed=true]{background:#65766a}
-
-</style>
+<link rel="stylesheet" href="css/assist-view.css">
+<body>
+<svg width="0" height="0" aria-hidden="true" class="icon-definitions" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="icon-mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 3v6"/></symbol>
+  <symbol id="icon-menu" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.4"/><rect x="14" y="4" width="7" height="7" rx="1.4"/><rect x="3" y="15" width="7" height="7" rx="1.4"/><rect x="14" y="15" width="7" height="7" rx="1.4"/></symbol>
+  <symbol id="icon-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="15" rx="3"/><path d="M6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M8 16h8"/></symbol>
+  <symbol id="icon-pad" viewBox="0 0 24 24"><path d="M9.5 3h5v5l-2.5 2.5L9.5 8zm11.5 6.5v5h-5L13.5 12 16 9.5zM14.5 21h-5v-5l2.5-2.5 2.5 2.5zM3 14.5v-5h5l2.5 2.5L8 14.5z"/></symbol>
+  <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4"/></symbol>
+  <symbol id="icon-signal" viewBox="0 0 24 24"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1"/></symbol>
+  <symbol id="icon-layout" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 8v6m-3-3h6m4 2h1m2-3h1"/></symbol>
+  <symbol id="icon-macros" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-8z"/></symbol>
+  <symbol id="icon-back" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m-1-8h12m-5-5 5 5-5 5"/></symbol>
+</svg>
 <main>
-  <section id="viewport"><div id="remote"></div><div id="message" role="status">正在连接远端画面…</div></section>
-  <aside id="settings" aria-label="远程协助设置">
-    <header>协助设置<button id="settings-close" aria-label="收起设置">×</button></header>
-    <small id="connection">局域网直连 · 正在连接</small>
-    <h2>画面</h2>
-    <div class="row"><button id="rotate">旋转 90°</button><select aria-label="预览帧率"><option value="30">30 帧</option><option value="60">60 帧</option><option value="0">最高帧率</option></select></div>
-    <label><input id="split" type="checkbox">画面与 GKME 分屏</label>
-    <output>等待首帧</output>
-    <h2>GKME</h2><small>布局、自定义按键与宏沿用 GKME 的操作方式。</small>
-    <div class="choices"><button data-gkme="pad" disabled>手柄</button><button data-gkme="layout" disabled>编辑布局 / 按键</button><button data-gkme="macros" disabled>一键连招 / 宏</button><button data-gkme="settings" disabled>GKME 设置</button></div>
-    <button id="pad-close" hidden>收起 GKME，返回画面</button>
+  <div id="stage">
+    <section id="viewport" aria-label="远程画面">
+      <div id="remote"></div>
+      <div id="trackpad-surface" aria-label="虚拟触控板" hidden>
+        <span id="trackpad-cursor" aria-hidden="true"></span>
+        <div id="trackpad-buttons" role="group" aria-label="虚拟鼠标按键">
+          <button data-mask="1">左键</button><button data-mask="4">右键</button>
+          <button data-mask="8" aria-label="向上滚动">▲</button><button data-mask="16" aria-label="向下滚动">▼</button>
+          <button id="trackpad-close" aria-label="退出虚拟触控板" title="退出虚拟触控板">×</button>
+        </div>
+      </div>
+      <div id="left-controls" role="group" aria-label="指针模式">
+        <button id="right-click" data-mode="right" aria-pressed="false" disabled title="将轻点用作鼠标右击">右击</button>
+        <button id="tablet" data-mode="tablet" aria-pressed="false" disabled title="单指滑动滚动远端页面">平板</button>
+        <button id="trackpad-open" data-mode="mouse" aria-controls="trackpad-surface" aria-pressed="false" disabled title="相对移动鼠标指针">鼠标</button>
+      </div>
+      <div id="edge-wheel" role="group" aria-label="鼠标滚轮" hidden>
+        <button type="button" data-step="1" aria-label="滚轮向上">▴</button>
+        <button type="button" class="wheel-grip" aria-label="上下拖动滚轮" title="上下拖动滚轮"><i></i></button>
+        <button type="button" data-step="-1" aria-label="滚轮向下">▾</button>
+      </div>
+      <div id="message" role="status">正在连接远端画面…</div>
+      <small id="mode-hint" hidden></small>
+    </section>
+
+  </div>
+  <aside id="settings" class="mobile-closed" aria-label="远程协助工具">
+    <div class="section-head"><div class="panel-heading"><strong id="panel-title">远控工具</strong><small id="connection" role="status">正在连接…</small></div><button id="pad-close" hidden>返回画面</button><button id="return-yanyi" hidden><svg class="tool-icon" aria-hidden="true"><use href="#icon-back"/></svg>返回言易</button><button id="settings-close" aria-label="收起工具">×</button></div>
+    <nav id="gkme-tabs" class="segments" aria-label="GKME 快捷入口" hidden><button data-gkme="pad" disabled>手柄</button><button data-gkme="layout" disabled>布局 / 按键</button><button data-gkme="macros" disabled>宏</button><button data-gkme="settings" disabled>设置</button></nav>
+    <form id="display-options" class="tool-group" aria-label="画面设置">
+      <fieldset id="quality-options" class="option-row" disabled>
+        <legend>画质偏好</legend><div class="option-track">
+          <label><input type="radio" name="quality" value="responsive"><span>低延迟</span></label>
+          <label><input type="radio" name="quality" value="balanced" checked><span>平衡</span></label>
+          <label><input type="radio" name="quality" value="detailed"><span>画质优先</span></label>
+        </div>
+      </fieldset>
+      <fieldset id="rate-options" class="option-row">
+        <legend>目标帧率</legend><div class="option-track">
+          <label><input type="radio" name="rate" value="30" checked><span>30 帧</span></label>
+          <label><input type="radio" name="rate" value="60"><span>60 帧</span></label>
+          <label><input type="radio" name="rate" value="0"><span>最高</span></label>
+        </div>
+      </fieldset>
+      <div id="zoom-bar" role="group" aria-label="画面缩放与旋转"><div class="zoom-stepper"><button type="button" id="zoom-out" aria-label="缩小画面">−</button><span id="zoom-value" aria-live="polite">100%</span><button type="button" id="zoom-in" aria-label="放大画面">＋</button></div><button type="button" id="zoom-fit" title="恢复适应窗口并居中">适应</button><button type="button" id="rotate" aria-label="画面旋转 90 度">旋转 90°</button></div>
+    </form>
+    <section class="tool-group" aria-label="输入工具">
+      <div class="choices">
+        <button id="quick-gkme" data-gkme="pad" disabled><svg class="tool-icon" aria-hidden="true"><use href="#icon-pad"/></svg>手柄</button>
+        <button id="keyboard-open" data-keyboard aria-pressed="false" disabled><svg class="tool-icon" aria-hidden="true"><use href="#icon-keyboard"/></svg>键盘</button>
+        <button data-gkme="layout" disabled><svg class="tool-icon" aria-hidden="true"><use href="#icon-layout"/></svg>按键布局</button>
+        <button data-gkme="macros" disabled><svg class="tool-icon" aria-hidden="true"><use href="#icon-macros"/></svg>组合宏</button>
+      </div>
+    </section>
+    <label id="split-choice"><input id="split" type="checkbox">画面与手柄分屏</label>
+    <details id="mode-settings" class="tool-group"><summary>左栏指针模式</summary>
+      <label>右击<select id="behavior-right"><option value="once">使用一次</option><option value="hold">松开恢复原模式</option><option value="sticky">一直保持</option></select></label>
+      <label>平板<select id="behavior-tablet"><option value="sticky">一直保持</option><option value="hold">松开恢复原模式</option></select></label>
+      <label>鼠标<select id="behavior-mouse"><option value="sticky">一直保持</option><option value="hold">松开恢复原模式</option></select></label>
+    </details>
+    <details id="gesture-help"><summary>操作提示</summary><p>双指或 Ctrl + 滚轮缩放。放大后拖动可移动画面，轻点可操作电脑。点“适应”可恢复居中。</p><p>按住左栏按钮时，用另一根手指操作画面；设为「一直保持」时再点一次可退出。平板模式下，在原始比例单指滑动可滚动电脑页面。</p></details>
     <iframe id="pad" title="GKME 布局、自定义按键与宏" hidden></iframe>
   </aside>
-</main><button id="settings-open" hidden>设置 · GKME</button>
-<script type="module" src="js/remote-view.js"></script></html>
+</main>
+    <section id="keyboard" aria-label="远程键盘" hidden>
+      <div class="section-head"><strong>键盘</strong><div class="segments" role="tablist" aria-label="键盘模式"><button id="keyboard-ime" role="tab" aria-controls="ime-pane" aria-selected="false">手机输入法</button><button id="keyboard-full" role="tab" aria-controls="keyboard-keys" aria-selected="true">全键盘</button><button id="keyboard-common" role="tab" aria-controls="keyboard-shortcuts" aria-selected="false">快捷键</button></div><button id="keyboard-close" aria-label="收起键盘">×</button></div>
+      <div id="ime-pane" role="tabpanel" aria-labelledby="keyboard-ime" hidden><input id="ime-text" aria-label="输入到电脑的文字" placeholder="输入文字后发送" maxlength="512" autocomplete="off"><button id="ime-send" type="button">发送</button></div>
+      <div id="keyboard-shortcuts" hidden role="tabpanel" aria-labelledby="keyboard-common"></div>
+      <div id="keyboard-keys" role="tabpanel" aria-labelledby="keyboard-full"></div>
+      <small id="keyboard-tip">快捷键作用于远端电脑。</small>
+    </section>
+<button id="rail-keyboard" data-keyboard aria-controls="keyboard" aria-pressed="false" disabled><svg class="tool-icon" aria-hidden="true"><use href="#icon-keyboard"/></svg>键盘</button>
+<nav id="session-tools" aria-label="远控工具栏">
+  <button id="settings-open" aria-controls="settings" aria-expanded="false"><svg class="tool-icon" aria-hidden="true"><use href="#icon-menu"/></svg>菜单</button>
+  
+  <button id="immersive" aria-label="全屏画面"><svg class="tool-icon" aria-hidden="true"><use href="#icon-expand"/></svg>全屏</button>
+  <button id="stats-open" aria-label="连接信息" aria-controls="stats" aria-expanded="false"><svg class="tool-icon" aria-hidden="true"><use href="#icon-signal"/></svg><span id="rail-codec">信息</span></button>
+</nav>
+<button id="restore-tools" aria-label="显示工具栏" hidden>‹</button>
+<section id="stats" aria-labelledby="stats-title" hidden>
+  <div class="section-head"><div><strong id="stats-title">连接信息</strong><small id="stats-session"></small></div><button id="stats-close" aria-label="关闭连接信息">×</button></div>
+  <dl class="metrics">
+    <div id="codec-row"><dt>视频模式</dt><dd id="stats-codec">等待画面</dd></div>
+    <div id="size-row"><dt>画面尺寸</dt><dd id="stats-size">—</dd></div>
+    <div id="fps-row"><dt>显示帧率</dt><dd id="stats-fps">—</dd></div>
+    <div id="receive-row"><dt>接收帧率</dt><dd id="stats-receive">—</dd></div>
+    <div id="stream-row"><dt>接收码率</dt><dd id="stats-stream">—</dd></div>
+    <div><dt>输入确认</dt><dd id="stats-input">—</dd></div>
+  </dl>
+  <dl id="codec-names" hidden><div><dt>电脑编码器</dt><dd id="stats-encoder"></dd></div><div><dt>手机解码器</dt><dd id="stats-decoder"></dd></div></dl>
+</section>
+<script type="module" src="js/remote-view.js"></script>
+</body></html>

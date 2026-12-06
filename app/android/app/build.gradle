@@ -68,7 +68,9 @@ android {
     buildTypes {
         release {
             proguardFiles 'chat-notices.pro', 'attended-keep.pro'
-            signingConfig signingConfigs.release
+            if (rootProject.file('key.properties').isFile()) {
+                signingConfig signingConfigs.release
+            }
         }
         debug {
             applicationIdSuffix ".debug"

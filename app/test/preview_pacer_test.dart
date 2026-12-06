@@ -20,6 +20,28 @@ class Channel extends Fake implements WebSocket {
 }
 
 void main() {
+  test('video preferences change the actual encoder budget and retain congestion fallback', () {
+    final pacer = PreviewPacer();
+    expect(pacer.command, 'preview 30 960 62');
+    pacer.preference = 'responsive';
+    expect(pacer.command, 'preview 30 720 48');
+    pacer.observeInput(150);
+    expect(pacer.command, 'preview 30 560 40');
+    pacer.preference = 'detailed';
+    expect(pacer.command, 'preview 30 800 64');
+  });
+  test('HD capture and recovery require explicit host capability', () {
+    final p = PreviewPacer();
+    expect(p.edge, 960);
+    p.hd = true;
+    expect(p.command, 'preview 30 1920 84');
+    p.observeInput(130, nowMs: 100);
+    expect(p.edge, 1280);
+    p.observeVideoInterval(33, 3101);
+    expect(p.edge, 1920);
+    p.preference = 'responsive';
+    expect(p.edge, 720);
+  });
   test('new host sends preview capabilities only when explicitly requested', () async {
     final state = AssistState()..accepted = true;
     final ws = Channel();

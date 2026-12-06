@@ -1,0 +1,15 @@
+言易 1.0.3 (685) Windows 手柄模式2
+
+GKME Windows 4.12.0
+https://github.com/4zyz4/GKME-Windows/tree/68002f224ab70aa7e9e183858cbe6c50e78dad69
+
+GKMD 4.12.0
+https://github.com/4zyz4/GKMD/tree/b6164ef161febf43b96032223427ebe60eadb37c
+
+将以上两个版本分别检出到相邻的 GKME-Windows 和 GKMD 目录。在 GKME-Windows 目录对 gamepad2-windows.patch 执行 git apply，在 GKMD 目录对 gamepad2-gkmd.patch 执行 git apply。两个补丁都在本目录中，项目源码的 support/scripts 目录也包含相同副本。
+
+本次测试包使用 .NET SDK 10.0.404，为 Windows x64 发布独立可运行的 GKME.exe。构建命令为
+
+dotnet publish GKME.csproj -c Release -r win-x64 --self-contained true -p:PublishAot=false -p:PublishTrimmed=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:CETCompat=false -o publish
+
+言易增加局域网触摸板回执，区分 Windows 收到的动作及写入虚拟鼠标的动作。鼠标报告采用 GKMD 原有的 USB/IP 接口。主机在 Windows 注册鼠标并开始读取后按顺序发送近期的触摸板动作。上游许可证和驱动许可证见同目录文件。

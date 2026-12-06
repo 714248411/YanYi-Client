@@ -1,0 +1,29 @@
+diff --git a/Usbip/UsbipEmulatedDevice.cs b/Usbip/UsbipEmulatedDevice.cs
+index 051576b..0cd6ebf 100644
+--- a/Usbip/UsbipEmulatedDevice.cs
++++ b/Usbip/UsbipEmulatedDevice.cs
+@@ -103,6 +103,8 @@ internal sealed class UsbipEmulatedDevice : IDisposable
+     /// at the next command, and the input pump stops, so a device disposed
+     /// under an open import answers nothing more.</summary>
+     internal bool IsDisposed => _stop;
++    private int _inputReadCount;
++    internal int InputReadCount => Volatile.Read(ref _inputReadCount);
+ 
+     // The connection's serialized sender; null until attached. Claimed
+     // and released with CompareExchange so a racing second import can
+@@ -322,6 +324,7 @@ internal sealed class UsbipEmulatedDevice : IDisposable
+         Audio?.Clear();
+         lock (_hidLock)
+         {
++            Volatile.Write(ref _inputReadCount, 0);
+             _pendingInterruptIn.Clear();
+             _parkedInLength.Clear();
+             ClearQueuesLocked();
+@@ -1324,6 +1327,7 @@ internal sealed class UsbipEmulatedDevice : IDisposable
+                 bool have = false;
+                 lock (_hidLock)
+                 {
++                    if (cmd.TransferBufferLength > 0) Interlocked.Increment(ref _inputReadCount);
+                     // Protocol replies (GIP 0x02/0x03/0x04/0x07, Switch
+                     // 0x81/0x21) preempt stream frames.
+                     if (_gipProtocol && _gipReplies.Count > 0) { frame = _gipReplies.Dequeue(); have = true; }

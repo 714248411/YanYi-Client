@@ -83,6 +83,11 @@ class MainActivity : FlutterActivity() {
             CHANNEL
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "openGamepad2" -> {
+                    startActivity(Intent().setClassName(this, "com.zyz4.gkme.MainActivity"))
+                    result.success(null)
+                }
+
                 "pickDirectory" -> {
                     pendingResult = result
                     openDirectoryPicker(onlyPath = false)

@@ -1,8 +1,12 @@
-# YanYi快传
+# 言易 / YanYi
 
-基于 LocalSend 的 Windows 和 Android 局域网聊天与文件传输工具。支持群聊、单聊、离线联系人与文件收发。
+基于 LocalSend 的 Windows 和 Android 局域网聊天、文件接收与远程协助应用，内置 GKME 布局、自定义按键和宏。远程协助须经对方同意。
 
-[下载 YanYi快传 2.0.0（Windows x64 / Android ARM64）](https://github.com/714248411/YanYi-KuaiChuan/releases/tag/v2.0.0)
+[下载言易 1.0.3（Windows x64 / Android 通用 APK / 完整源码）](https://github.com/714248411/YanYi-Client/releases/tag/v1.0.3)
+
+本次原生融合 APK 要求 Android 8.0 及以上，包含 ARMv7、ARM64、x86-64；Windows EXE 双击运行，在同目录的 YanYi 文件夹展开文件。两端言易版本为 1.0.3（685）。完整源码包、原生 GKME 构建方法和测试范围见 [SOURCE_BUILD.md](SOURCE_BUILD.md) 与 Release 附带的检查报告。
+
+下面保留 LocalSend 上游文档；其中的版本、兼容性和下载链接不代表本融合版。
 
 ## LocalSend 上游项目说明
 

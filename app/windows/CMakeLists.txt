@@ -71,11 +71,16 @@ endif()
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 find_program(ASSIST_CSC csc.exe PATHS "$ENV{WINDIR}/Microsoft.NET/Framework64/v4.0.30319" REQUIRED)
+add_library(AvcEncoder SHARED assist/AvcEncoder.cpp)
+target_link_libraries(AvcEncoder PRIVATE mfplat mfuuid wmcodecdspuuid ole32 strmiids uuid)
+target_compile_features(AvcEncoder PRIVATE cxx_std_17)
+install(TARGETS AvcEncoder RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
 set(ASSIST_HOST "${CMAKE_CURRENT_BINARY_DIR}/AttendedHost.exe")
 add_custom_command(OUTPUT "${ASSIST_HOST}"
-  COMMAND "${ASSIST_CSC}" /nologo /target:winexe "/out:${ASSIST_HOST}" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "${CMAKE_CURRENT_SOURCE_DIR}/assist/AttendedHost.cs"
-  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assist/AttendedHost.cs" VERBATIM)
+  COMMAND "${ASSIST_CSC}" /nologo /target:winexe "/out:${ASSIST_HOST}" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "${CMAKE_CURRENT_SOURCE_DIR}/assist/AttendedHost.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/YanYiText.cs"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assist/AttendedHost.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/YanYiText.cs" VERBATIM)
 add_custom_target(attended_host ALL DEPENDS "${ASSIST_HOST}")
+add_dependencies(attended_host AvcEncoder)
 add_dependencies(${BINARY_NAME} attended_host)
 include(FetchContent)
 FetchContent_Declare(editor_webview
@@ -87,15 +92,16 @@ set(EDITOR_FORMS "${editor_webview_SOURCE_DIR}/lib/net462/Microsoft.Web.WebView2
 set(EDITOR_EXE "${CMAKE_CURRENT_BINARY_DIR}/GkmeEditor.exe")
 add_custom_command(OUTPUT "${EDITOR_EXE}"
   COMMAND "${ASSIST_CSC}" /nologo /target:winexe /platform:x64 "/out:${EDITOR_EXE}"
-    /reference:System.Windows.Forms.dll /reference:System.Drawing.dll
-    "/reference:${EDITOR_CORE}" "/reference:${EDITOR_FORMS}" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GkmeEditor.cs"
-  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assist/GkmeEditor.cs" "${EDITOR_CORE}" "${EDITOR_FORMS}" VERBATIM)
+    /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Management.dll
+    "/reference:${EDITOR_CORE}" "/reference:${EDITOR_FORMS}" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GkmeEditor.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/NativeGamepad.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GamepadConnections.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GamepadDriverReply.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GamepadText.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/YanYiText.cs"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assist/GkmeEditor.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/NativeGamepad.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GamepadConnections.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GamepadDriverReply.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/GamepadText.cs" "${CMAKE_CURRENT_SOURCE_DIR}/assist/YanYiText.cs" "${EDITOR_CORE}" "${EDITOR_FORMS}" VERBATIM)
 add_custom_target(gkme_editor ALL DEPENDS "${EDITOR_EXE}")
 add_dependencies(${BINARY_NAME} gkme_editor)
 install(FILES "${EDITOR_EXE}" "${EDITOR_CORE}" "${EDITOR_FORMS}" "${editor_webview_SOURCE_DIR}/runtimes/win-x64/native/WebView2Loader.dll"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 install(FILES "${editor_webview_SOURCE_DIR}/LICENSE.txt" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" RENAME WebView2-LICENSE.txt COMPONENT Runtime)
 install(FILES "${ASSIST_HOST}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/gamepad_host/" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/GamepadHost" COMPONENT Runtime)
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)

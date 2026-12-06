@@ -5,7 +5,7 @@ import android.app.Application;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 
-public final class FastTransferApplication extends Application implements Application.ActivityLifecycleCallbacks {
+public class FastTransferApplication extends Application implements Application.ActivityLifecycleCallbacks {
     private static FastTransferApplication app;
     private static java.lang.ref.WeakReference<Activity> mainActivity = new java.lang.ref.WeakReference<>(null);
     private static java.lang.ref.WeakReference<Activity> editorActivity = new java.lang.ref.WeakReference<>(null);
@@ -21,8 +21,15 @@ public final class FastTransferApplication extends Application implements Applic
     }
     public static final class GkmeEditor extends Activity {
         private android.webkit.WebView view;
+        private AvcSurface video;
         @Override public void onCreate(Bundle state) {
             super.onCreate(state);
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.view.WindowManager.LayoutParams params = getWindow().getAttributes();
+                params.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(params);
+            }
             editorActivity = new java.lang.ref.WeakReference<>(this);
             String url=getIntent().getStringExtra("editor");
             if(url==null){finish();return;}
@@ -31,21 +38,63 @@ public final class FastTransferApplication extends Application implements Applic
             view.getSettings().setDomStorageEnabled(true);
             view.getSettings().setAllowFileAccess(false);
             view.getSettings().setAllowContentAccess(false);
+            final android.net.Uri returnToApp = android.net.Uri.parse(url).buildUpon()
+                .appendQueryParameter("action", "return-to-yanyi").build();
             view.setWebViewClient(new android.webkit.WebViewClient(){
                 @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v,android.webkit.WebResourceRequest r){
+                    if (r.isForMainFrame() && returnToApp.equals(r.getUrl()) && url.equals(v.getUrl())) {
+                        finish();
+                        return true;
+                    }
                     return r.isForMainFrame() || !android.net.Uri.parse(url).buildUpon()
                         .path(android.net.Uri.parse(url).getPath().replace("index.html","gamepad.html"))
                         .build().equals(r.getUrl());
                 }
             });
             view.setWebChromeClient(new android.webkit.WebChromeClient());
-            android.widget.LinearLayout page = new android.widget.LinearLayout(this);
-            page.setOrientation(android.widget.LinearLayout.VERTICAL);
-            page.addView(view, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
-            setContentView(page);view.loadUrl(url);
+            android.widget.FrameLayout page = new android.widget.FrameLayout(this);
+            page.setBackgroundColor(android.graphics.Color.BLACK);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                page.setOnApplyWindowInsetsListener((v, insets) -> {
+                    int bottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                    v.setPadding(0, 0, 0, bottom);
+                    return insets;
+                });
+            }
+            video = new AvcSurface(this, view, android.net.Uri.parse(url).getPathSegments().get(0), page);
+            page.addView(view, new android.widget.FrameLayout.LayoutParams(-1,-1));
+            setContentView(page);enterFullscreen();view.loadUrl(url);
+        }
+        private void enterFullscreen() {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                getWindow().setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    controller.hide(android.view.WindowInsets.Type.systemBars());
+                }
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(
+                    android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+        }
+        @Override public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (focused) enterFullscreen();
+        }
+        @Override protected void onStop() {
+            if(video!=null)video.pause(true);
+            super.onStop();
+        }
+        @Override protected void onStart() {
+            super.onStart();
+            if(video!=null)video.pause(false);
         }
         @Override public void onDestroy(){
             if(editorActivity.get()==this)editorActivity.clear();
+            if(video!=null)video.close();
             if(view!=null)view.destroy();
             super.onDestroy();
         }

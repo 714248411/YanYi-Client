@@ -14,7 +14,7 @@ parser.add_argument('--stage', type=Path, default=root / 'app/build/windows/x64/
 parser.add_argument('--output', type=Path, default=root / 'app/build/portable/YanYi.exe')
 args = parser.parse_args()
 stage = args.stage.resolve()
-for name in ['localsend_app.exe', 'AttendedHost.exe', 'GkmeEditor.exe', 'flutter_windows.dll']:
+for name in ['localsend_app.exe', 'AttendedHost.exe', 'AvcEncoder.dll', 'GkmeEditor.exe', 'flutter_windows.dll']:
     if not (stage / name).is_file():
         parser.error(f'Missing {name}; finish the Windows release build first.')
 version = re.search(r'^version: (\d+\.\d+\.\d+)\+(\d+)$', (root / 'app/pubspec.yaml').read_text(), re.M)

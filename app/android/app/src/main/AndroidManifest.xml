@@ -124,7 +124,7 @@
         <activity android:name="org.localsend.localsend_app.LegacyProjection$Consent" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name="org.localsend.localsend_app.FastTransferApplication$LanListener" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service android:name="org.localsend.localsend_app.LegacyProjection" android:exported="false" android:foregroundServiceType="mediaProjection" />
-        <activity android:name="org.localsend.localsend_app.FastTransferApplication$GkmeEditor" android:exported="false" android:screenOrientation="fullUser" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode" android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name="org.localsend.localsend_app.FastTransferApplication$GkmeEditor" android:exported="false" android:screenOrientation="fullSensor" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode" android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />

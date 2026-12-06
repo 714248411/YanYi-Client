@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localsend_app/assist/connection_page.dart';
@@ -42,7 +44,8 @@ void main() {
     );
     await tester.tap(find.text('开始'));
     await tester.pumpAndSettle();
-    expect(find.text('GKME · 连接'), findsOneWidget);
+    expect(find.text('远程协助'), findsOneWidget);
+    if (Platform.isAndroid || Platform.isWindows) expect(find.text('手柄模式2'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '连接')).onPressed, isNull);
     await tester.tap(find.text('设备 A'));
     await tester.pump();

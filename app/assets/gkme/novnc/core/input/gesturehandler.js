@@ -36,6 +36,11 @@ const GH_TWOTOUCH_TIMEOUT = 50;
 export default class GestureHandler {
     constructor() {
         this._target = null;
+        // YanYi: a smaller threshold makes local phone pinch/pan responsive.
+        // Keep upstream's default for callers that do not opt in.
+        this.moveThreshold = GH_MOVE_THRESHOLD;
+        this.localPanThreshold = null;
+        this.longPressTimeout = GH_LONGPRESS_TIMEOUT;
 
         this._state = GH_INITSTATE;
 
@@ -70,8 +75,7 @@ export default class GestureHandler {
             return;
         }
 
-        this._stopLongpressTimeout();
-        this._stopTwoTouchTimeout();
+        this.cancel();
 
         this._target.removeEventListener('touchstart',
                                          this._boundEventHandler);
@@ -84,6 +88,19 @@ export default class GestureHandler {
         this._target = null;
     }
 
+    // End an active drag with a release, but never turn cancelled taps into clicks.
+    cancel(remaining = []) {
+        this._stopLongpressTimeout();
+        this._stopTwoTouchTimeout();
+        if (this._hasDetectedGesture() && this._tracked.length) {
+            this._pushEvent('gestureend', true);
+        }
+        this._tracked = [];
+        this._ignored = remaining;
+        this._waitingRelease = false;
+        this._state = remaining.length ? GH_NOGESTURE : GH_INITSTATE;
+    }
+
     _eventHandler(e) {
         let fn;
 
@@ -91,14 +108,27 @@ export default class GestureHandler {
         e.preventDefault();
 
         switch (e.type) {
-            case 'touchstart':
+            case 'touchstart': {
+                // A WebView can lose the final release during a surface or focus
+                // change. IDs may already have been reused by this new contact.
+                const changed = new Set(Array.from(e.changedTouches, t => t.identifier));
+                const previous = Array.from(e.targetTouches, t => t.identifier)
+                    .filter(id => !changed.has(id));
+                const known = this._tracked.filter(t => t.active).map(t => t.id)
+                    .concat(this._ignored);
+                if (known.length !== previous.length || known.some(id => !previous.includes(id))) {
+                    this.cancel(previous);
+                }
                 fn = this._touchStart;
                 break;
+            }
             case 'touchmove':
                 fn = this._touchMove;
                 break;
-            case 'touchend':
             case 'touchcancel':
+                this.cancel(Array.from(e.targetTouches, t => t.identifier));
+                return;
+            case 'touchend':
                 fn = this._touchEnd;
                 break;
         }
@@ -110,6 +140,15 @@ export default class GestureHandler {
     }
 
     _touchStart(id, x, y) {
+        if (this.localPanThreshold && this._state === GH_DRAG && this._tracked.length === 1 && !this._ignored.length) {
+            // A second finger can join a local desktop pan at its current position.
+            this._pushEvent('gestureend', true);
+            const first = this._tracked[0];
+            first.firstX = first.lastX;
+            first.firstY = first.lastY;
+            first.started = Date.now();
+            this._state = GH_PINCH | GH_TWODRAG;
+        }
         // Ignore any new touches if there is already an active gesture,
         // or we're in a cleanup state
         if (this._hasDetectedGesture() || (this._state === GH_NOGESTURE)) {
@@ -121,6 +160,7 @@ export default class GestureHandler {
         // consider this a single gesture?
         if ((this._tracked.length > 0) &&
             ((Date.now() - this._tracked[0].started) > GH_MULTITOUCH_TIMEOUT)) {
+            this._stopLongpressTimeout();
             this._state = GH_NOGESTURE;
             this._ignored.push(id);
             return;
@@ -187,7 +227,8 @@ export default class GestureHandler {
 
         if (!this._hasDetectedGesture()) {
             // Ignore moves smaller than the minimum threshold
-            if (Math.hypot(deltaX, deltaY) < GH_MOVE_THRESHOLD) {
+            const threshold = this._tracked.length === 1 && this.localPanThreshold ? this.localPanThreshold : this.moveThreshold;
+            if (Math.hypot(deltaX, deltaY) < threshold) {
                 return;
             }
 
@@ -216,7 +257,7 @@ export default class GestureHandler {
                 // We know that the current touch moved far enough,
                 // but unless both touches moved further than their
                 // threshold we don't want to disqualify any gestures
-                if (prevDeltaMove > GH_MOVE_THRESHOLD) {
+                if (prevDeltaMove > this.moveThreshold) {
 
                     // The angle difference between the direction of the touch points
                     let deltaAngle = Math.abs(touch.angle - prevTouch.angle);
@@ -262,6 +303,17 @@ export default class GestureHandler {
                 this._waitingRelease = false;
             }
             return;
+        }
+
+        // A release from a sequence already cancelled on blur can arrive late.
+        if (!this._tracked.some(t => t.id === id && t.active)) {
+            return;
+        }
+
+        // Apply a final coalesced movement before classifying the release.
+        if (this.localPanThreshold && this._tracked.length === 1 && !this._ignored.length) {
+            const touch = this._tracked[0];
+            if (touch.lastX !== x || touch.lastY !== y) this._touchMove(id, x, y);
         }
 
         // We got a touchend before the timer triggered,
@@ -373,7 +425,7 @@ export default class GestureHandler {
     _startLongpressTimeout() {
         this._stopLongpressTimeout();
         this._longpressTimeoutId = setTimeout(() => this._longpressTimeout(),
-                                              GH_LONGPRESS_TIMEOUT);
+                                              this.longPressTimeout);
     }
 
     _stopLongpressTimeout() {
@@ -432,8 +484,9 @@ export default class GestureHandler {
         this._pushEvent('gesturemove');
     }
 
-    _pushEvent(type) {
+    _pushEvent(type, cancelled = false) {
         let detail = { type: this._stateToGesture(this._state) };
+        if (cancelled) detail.cancelled = true;
 
         // For most gesture events the current (average) position is the
         // most useful

@@ -40,6 +40,7 @@ void routeGroupInput(Iterable<AssistState?> sessions, String msg) {
   for (final s in sessions) {
     if (s == null || !s.accepted || !s.controlling) continue;
     if (!msg.startsWith('gesture ') && !s.nativeInput) continue;
+    if (msg.startsWith('text ') && !s.unicodeText) continue;
     s.sendDirectInput(msg);
   }
 }
